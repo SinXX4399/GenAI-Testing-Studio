@@ -45,6 +45,15 @@ def read_stream(response):
     metadata["answer"] = "".join(chunks)
     return metadata
 
+def clean_status_text(answer):
+    """Remove only the known leading AI progress message."""
+    return re.sub(
+        r"^\s*(?:\*\*)?🔍\ufe0f?[ \t]*Analyzing your question[. …]*(?:\*\*)?[ \t]*(?:\r?\n)*",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    )
+
 def split_answer(answer):
     """Separate an explicit reference section; retain original text otherwise."""
     pattern = re.compile(
@@ -155,7 +164,7 @@ class Job:
                 answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
-                clean_answer, references = split_answer(answer)
+                clean_answer, references = split_answer(clean_status_text(answer))
                 usage = data.get("usage_metadata") or data.get("usage") or {}
                 update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
