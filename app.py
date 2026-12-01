@@ -107,6 +107,7 @@ class Job:
         self.thread = None
         self.failure = ""
         self.run_errors = 0
+        self.request_started = None
         self.path = Path("results") / (uuid.uuid4().hex + ".xlsx")
 
     def snapshot(self):
@@ -130,6 +131,7 @@ class Job:
             start = time.monotonic()
             with self.lock:
                 row["status"] = "Running"
+                self.request_started = start
             http_status = None
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
@@ -160,6 +162,7 @@ class Job:
                 update = dict(status="Error", error=type(exc).__name__ + (": " + str(exc) if isinstance(exc, ValueError) else ""))
             with self.lock:
                 row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2))
+                self.request_started = None
             try:
                 self.save()
             except OSError:
@@ -240,7 +243,25 @@ def dashboard():
     if not job:
         st.info("Upload an Excel file and configure the API to begin.")
         return
-    rows = job.snapshot()
+    with job.lock:
+        rows = [r.copy() for r in job.rows]
+        request_started = job.request_started
+    running = next(((i, r) for i, r in enumerate(rows, 1) if r["status"] == "Running"), None)
+    if running and request_started is not None:
+        elapsed = max(0, int(time.monotonic() - request_started))
+        with st.container(border=True):
+            st.markdown(f"**🔄 Processing question {running[0]} of {len(rows)}**")
+            st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+            st.write(running[1]["question"])
+            st.caption("Waiting for AI response… Timer updates every second.")
+    elif job.thread and job.thread.is_alive():
+        st.info("🔄 Working — saving results or preparing the next question…")
+    elif job.failure:
+        st.caption("Testing stopped.")
+    elif all(r["status"] in ("Success", "Error") for r in rows):
+        st.success("Testing finished. Results are ready to export.")
+    else:
+        st.caption("Testing paused. Resume pending questions to continue.")
     ok = sum(r["status"]=="Success" for r in rows)
     errors = sum(r["status"]=="Error" for r in rows)
     done = ok + errors
