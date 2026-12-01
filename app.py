@@ -597,64 +597,66 @@ class EvaluationWorker:
 
 @st.fragment(run_every=2)
 def evaluation_workspace():
-    st.header("AI Evaluation Studio · V2.1.1")
-    names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
-    profiles = {"Default":[40,25,20,10,5], "Legal":[45,20,30,3,2], "RAG":[35,25,25,10,5], "Customer Service":[30,25,5,30,10]}
-    profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
-    weights = {n: st.number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n) for i,n in enumerate(names)}
-    valid = sum(weights.values()) == 100
-    st.caption("Total weight: " + str(sum(weights.values())) + "%")
-    if not valid:
-        st.error("Total weight must equal 100%.")
-    threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
-    critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
-    endpoint = st.text_input("Evaluator endpoint", "https://genai.softnix.ai/external/api/chat-messages", key="ev_url")
-    key = st.text_input("Evaluator API key", type="password", key="ev_key")
-    timeout = st.number_input("Evaluator timeout (seconds)", 5, 600, 300, key="ev_timeout")
-    engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only"], key="ev_engine")
-    mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
-    source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source")
-    records = []
-    if source == "Current testing results":
-        current = st.session_state.get("job")
-        if not current:
-            st.info("Run a test first, or upload existing answers.")
-            return
-        columns = current.source_columns
-        expected_default = next((i for i,c in enumerate(columns) if str(c).strip().lower() in ("expected_answer","ground truth","ground_truth","คำตอบที่คาดหวัง","คำตอบ","เฉลย")), 0)
-        expected = st.selectbox("Expected answer column", range(len(columns)), index=expected_default, format_func=columns.__getitem__, key="ev_expected")
-        ref = st.selectbox("Expected reference column", [None]+list(range(len(columns))), format_func=lambda i: "None" if i is None else columns[i], key="ev_ref")
-        for i,row in enumerate(current.snapshot(),1):
-            original = current.source_rows[row["source_index"]]
-            records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row["references"] or row.get("source_documents",""), generation_status=row["status"]))
-    else:
-        file = st.file_uploader("Upload evaluated answers workbook", type=["xlsx"], key="ev_file")
-        if not file:
-            return
-        try:
-            book = pd.ExcelFile(file)
-            sheet = st.selectbox("Evaluation worksheet", book.sheet_names, key="ev_sheet")
-            frame = book.parse(sheet).fillna("")
-        except Exception:
-            st.error("Cannot read evaluation workbook.")
-            return
-        if not len(frame.columns):
-            return
-        cols = list(frame.columns)
-        q = st.selectbox("Question column", cols, key="ev_q")
-        e = st.selectbox("Expected answer column", cols, key="ev_e")
-        g = st.selectbox("Generated answer column", cols, key="ev_g")
-        er = st.selectbox("Expected reference column", [None]+cols, key="ev_er")
-        gr = st.selectbox("Generated reference column", [None]+cols, key="ev_gr")
-        if len({q,e,g}) != 3:
-            st.warning("Select three distinct question and answer columns.")
-            return
-        no_col = next((c for c in cols if str(c).strip().lower() in ("no","no.","number","ลำดับ","ข้อ","ข้อที่")), None)
-        for i,(_,row) in enumerate(frame.iterrows(),1):
-            if no_col is not None and str(row[no_col]).strip():
-                i = str(row[no_col])
-            answer = str(row[g])
-            records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
+    st.header("AI Evaluation Studio · V2.1.2")
+    config_tab, overview_tab, results_tab, cards_tab = st.tabs(["Configuration", "Overview", "Testing Results", "Report Cards"])
+    with config_tab:
+        names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
+        profiles = {"Default":[40,25,20,10,5], "Legal":[45,20,30,3,2], "RAG":[35,25,25,10,5], "Customer Service":[30,25,5,30,10]}
+        profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
+        weights = {n: st.number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n) for i,n in enumerate(names)}
+        valid = sum(weights.values()) == 100
+        st.caption("Total weight: " + str(sum(weights.values())) + "%")
+        if not valid:
+            st.error("Total weight must equal 100%.")
+        threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
+        critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
+        endpoint = st.text_input("Evaluator endpoint", "https://genai.softnix.ai/external/api/chat-messages", key="ev_url")
+        key = st.text_input("Evaluator API key", type="password", key="ev_key")
+        timeout = st.number_input("Evaluator timeout (seconds)", 5, 600, 300, key="ev_timeout")
+        engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only"], key="ev_engine")
+        mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
+        source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source")
+        records = []
+        if source == "Current testing results":
+            current = st.session_state.get("job")
+            if not current:
+                st.info("Run a test first, or upload existing answers.")
+                return
+            columns = current.source_columns
+            expected_default = next((i for i,c in enumerate(columns) if str(c).strip().lower() in ("expected_answer","ground truth","ground_truth","คำตอบที่คาดหวัง","คำตอบ","เฉลย")), 0)
+            expected = st.selectbox("Expected answer column", range(len(columns)), index=expected_default, format_func=columns.__getitem__, key="ev_expected")
+            ref = st.selectbox("Expected reference column", [None]+list(range(len(columns))), format_func=lambda i: "None" if i is None else columns[i], key="ev_ref")
+            for i,row in enumerate(current.snapshot(),1):
+                original = current.source_rows[row["source_index"]]
+                records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row["references"] or row.get("source_documents",""), generation_status=row["status"]))
+        else:
+            file = st.file_uploader("Upload evaluated answers workbook", type=["xlsx"], key="ev_file")
+            if not file:
+                return
+            try:
+                book = pd.ExcelFile(file)
+                sheet = st.selectbox("Evaluation worksheet", book.sheet_names, key="ev_sheet")
+                frame = book.parse(sheet).fillna("")
+            except Exception:
+                st.error("Cannot read evaluation workbook.")
+                return
+            if not len(frame.columns):
+                return
+            cols = list(frame.columns)
+            q = st.selectbox("Question column", cols, key="ev_q")
+            e = st.selectbox("Expected answer column", cols, key="ev_e")
+            g = st.selectbox("Generated answer column", cols, key="ev_g")
+            er = st.selectbox("Expected reference column", [None]+cols, key="ev_er")
+            gr = st.selectbox("Generated reference column", [None]+cols, key="ev_gr")
+            if len({q,e,g}) != 3:
+                st.warning("Select three distinct question and answer columns.")
+                return
+            no_col = next((c for c in cols if str(c).strip().lower() in ("no","no.","number","ลำดับ","ข้อ","ข้อที่")), None)
+            for i,(_,row) in enumerate(frame.iterrows(),1):
+                if no_col is not None and str(row[no_col]).strip():
+                    i = str(row[no_col])
+                answer = str(row[g])
+                records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
     worker = st.session_state.get("evaluation_worker")
     if worker is None:
         worker = EvaluationWorker()
@@ -671,40 +673,41 @@ def evaluation_workspace():
     ready = valid and bool(key.strip()) and endpoint.startswith("https://") and bool(eligible)
     pending = [r for r in eligible if fingerprint(r) not in cache or cache[fingerprint(r)].get("status") == "Running"]
     errors = [r for r in eligible if cache.get(fingerprint(r),{}).get("status") == "Evaluation Error"]
-    c1,c2,c3,c4 = st.columns(4)
-    start_clicked = c1.button("Start / resume evaluation", disabled=not ready or busy or not pending, key="ev_start")
-    stop_clicked = c2.button("Stop after current", disabled=not busy, key="ev_stop")
-    retry_clicked = c3.button("Retry evaluation errors", disabled=not ready or busy or not errors, key="ev_retry")
-    test_clicked = c4.button("Test one question", disabled=not ready or busy, key="ev_test")
-    if stop_clicked:
-        worker.paused = True
-        worker.stop.set()
-    automatic = ready and not busy and not worker.paused and source == "Current testing results" and bool(pending) and (mode == "Automatic per answer" or (mode == "Automatic after batch" and not active and all(r["generation_status"] not in ("Pending","Running") for r in records)))
-    if start_clicked or retry_clicked or test_clicked or automatic:
-        work = errors if retry_clicked else eligible[:1] if test_clicked else pending
-        worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout)
-        st.rerun(scope="app")
-    st.subheader("Live Evaluation Dashboard")
-    finished = [cache.get(fingerprint(row),{}) for row in eligible if cache.get(fingerprint(row),{}).get("status") in ("Evaluated","Evaluation Error")]
-    running_count = sum(cache.get(fingerprint(row),{}).get("status") == "Running" for row in eligible)
-    cols = st.columns(5)
-    for col,label,value in zip(cols,("Eligible","Evaluated","Pending","Running","Errors"),(len(eligible),sum(x.get("status")=="Evaluated" for x in finished),max(0,len(eligible)-len(finished)-running_count),running_count,len(errors))):
-        col.metric(label,value)
-    st.progress(len(finished)/len(eligible) if eligible else 0.0)
-    t1,t2,t3 = st.columns(3)
-    t1.metric("Total elapsed", f"{int(elapsed)//3600:02d}:{int(elapsed)//60%60:02d}:{int(elapsed)%60:02d}")
-    t2.metric("Average / request", f"{sum(x.get('seconds',0) for x in finished)/len(finished):.2f} s" if finished else "—")
-    t3.metric("Current request", f"{time.monotonic()-started:.0f} s" if started is not None else "—")
-    if current_number is not None:
-        st.info(f"Evaluating question No. {current_number}")
-    elif worker.paused:
-        st.warning("Evaluation paused. Resume to continue.")
-    if errors:
-        st.error("Evaluation errors: " + ", ".join(str(row["number"]) for row in errors))
-        st.dataframe(pd.DataFrame([{"No.":row["number"],"Error":cache[fingerprint(row)].get("error","")} for row in errors]),hide_index=True)
-    st.caption("Local checkpoint: "+str(worker.path))
-    if worker.checkpoint_error:
-        st.warning("Checkpoint error: "+worker.checkpoint_error)
+    with overview_tab:
+        c1,c2,c3,c4 = st.columns(4)
+        start_clicked = c1.button("Start / resume evaluation", disabled=not ready or busy or not pending, key="ev_start")
+        stop_clicked = c2.button("Stop after current", disabled=not busy, key="ev_stop")
+        retry_clicked = c3.button("Retry evaluation errors", disabled=not ready or busy or not errors, key="ev_retry")
+        test_clicked = c4.button("Test one question", disabled=not ready or busy, key="ev_test")
+        if stop_clicked:
+            worker.paused = True
+            worker.stop.set()
+        automatic = ready and not busy and not worker.paused and source == "Current testing results" and bool(pending) and (mode == "Automatic per answer" or (mode == "Automatic after batch" and not active and all(r["generation_status"] not in ("Pending","Running") for r in records)))
+        if start_clicked or retry_clicked or test_clicked or automatic:
+            work = errors if retry_clicked else eligible[:1] if test_clicked else pending
+            worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout)
+            st.rerun(scope="app")
+        st.subheader("Live Evaluation Dashboard")
+        finished = [cache.get(fingerprint(row),{}) for row in eligible if cache.get(fingerprint(row),{}).get("status") in ("Evaluated","Evaluation Error")]
+        running_count = sum(cache.get(fingerprint(row),{}).get("status") == "Running" for row in eligible)
+        cols = st.columns(5)
+        for col,label,value in zip(cols,("Eligible","Evaluated","Pending","Running","Errors"),(len(eligible),sum(x.get("status")=="Evaluated" for x in finished),max(0,len(eligible)-len(finished)-running_count),running_count,len(errors))):
+            col.metric(label,value)
+        st.progress(len(finished)/len(eligible) if eligible else 0.0)
+        t1,t2,t3 = st.columns(3)
+        t1.metric("Total elapsed", f"{int(elapsed)//3600:02d}:{int(elapsed)//60%60:02d}:{int(elapsed)%60:02d}")
+        t2.metric("Average / request", f"{sum(x.get('seconds',0) for x in finished)/len(finished):.2f} s" if finished else "—")
+        t3.metric("Current request", f"{time.monotonic()-started:.0f} s" if started is not None else "—")
+        if current_number is not None:
+            st.info(f"Evaluating question No. {current_number}")
+        elif worker.paused:
+            st.warning("Evaluation paused. Resume to continue.")
+        if errors:
+            st.error("Evaluation errors: " + ", ".join(str(row["number"]) for row in errors))
+            st.dataframe(pd.DataFrame([{"No.":row["number"],"Error":cache[fingerprint(row)].get("error","")} for row in errors]),hide_index=True)
+        st.caption("Local checkpoint: "+str(worker.path))
+        if worker.checkpoint_error:
+            st.warning("Checkpoint error: "+worker.checkpoint_error)
     output = []
     for row in records:
         entry = cache.get(fingerprint(row),{})
@@ -728,86 +731,109 @@ def evaluation_workspace():
     if report.empty:
         return
     scored = report[report["evaluation_score"].notna()]
-    a,b,c = st.columns(3)
-    a.metric("Evaluated", str(sum(report["evaluation_status"]=="Evaluated"))+" / "+str(len(report)))
-    b.metric("Average score", f"{scored['evaluation_score'].mean():.2f}" if len(scored) else "—")
-    c.metric("Pass rate", f"{(scored['evaluation_result']=='Pass').mean():.2%}" if len(scored) else "—")
-    st.subheader("Overall Evaluation Report")
-    verdict_cols = st.columns(3)
-    for col, label in zip(verdict_cols, ("Pass","Not pass","Review required")):
-        col.metric(label, int((report["evaluation_result"]==label).sum()))
-    if len(scored):
-        means = scored[names].mean().dropna()
-        st.bar_chart(means, horizontal=True)
-    st.dataframe(report, hide_index=True, use_container_width=True)
-    selected = st.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
-    st.subheader("Question Report Card — No. "+str(output[selected]["number"]))
-    card = output[selected]
-    st.write(card["question"])
-    st.write("Status:", card["evaluation_status"], "| Result:", card["evaluation_result"] or "—")
-    metrics = st.columns(4)
-    for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
-        value = card.get(n)
-        col.metric(n.replace("_"," ").title(), f"{value*(1 if n == 'evaluation_score' else 100):.2f}%" if value is not None else "—")
-    if card.get("tp") is not None:
-        for col,n in zip(st.columns(6),("tp","partial","fp","fn","ref","neutral")):
-            col.metric(n.upper(),card[n])
-    if card["critical_mismatch"]:
-        st.error("Critical mismatch")
-    if card["review_required"]:
-        st.warning("Human review required")
-    left,right = st.columns(2)
-    left.markdown("**Expected answer**")
-    left.write(output[selected]["expected_answer"])
-    right.markdown("**Generated answer**")
-    right.write(output[selected]["generated_answer"])
-    st.write(output[selected]["evaluation_reason"])
-    st.markdown("**Missing points**")
-    st.write(card["missing_points"] or "—")
-    st.markdown("**Incorrect / unverified points**")
-    st.write(card["incorrect_points"] or "—")
-    st.dataframe(pd.DataFrame([{"Criterion":n,"Score":card[n],"Weight":weights[n]} for n in names]),hide_index=True)
-    details = cache.get(fingerprint(records[selected]),{}).get("result",{})
-    process = details.get("evaluation_process",{})
-    if process:
-        st.write(process["generated_instructions"])
-        st.markdown("**Ground Truth Key Points**")
-        st.dataframe(pd.DataFrame(process["ground_truth_key_points"]), hide_index=True)
-        st.markdown("**AI Key Points**")
-        st.dataframe(pd.DataFrame(process["ai_key_points"]), hide_index=True)
-        st.markdown("**Point-by-Point Analysis**")
-        st.dataframe(pd.DataFrame(process["point_by_point_analysis"]), hide_index=True)
-        for n in ("precision_reason","recall_reason","f1_reason","summary"):
-            st.markdown("**"+n.replace("_"," ").title()+"**")
-            st.write(details[n])
-    if engine == "Hybrid NLG":
-        cols = st.columns(3)
-        for col,n in zip(cols,("precision","recall","f1_score")):
-            avg = report[n].dropna()
-            col.metric("Average "+n, f"{avg.mean():.2%}" if len(avg) else "—")
-        st.dataframe(pd.DataFrame([{n:report[n].sum() for n in ("tp","partial","fp","fn","ref","neutral")}]), hide_index=True)
-    if valid:
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-            report.to_excel(writer, sheet_name="Evaluation", index=False)
-            pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, endpoint=endpoint)]).to_excel(writer, sheet_name="Configuration", index=False)
-            for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
-                items = []
-                for row in records:
-                    process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
-                    items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
-                pd.DataFrame(items).to_excel(writer, sheet_name=title, index=False)
-            pd.DataFrame([dict(number=row["number"], generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for row in records]).to_excel(writer, sheet_name="Evaluation Process", index=False)
-            report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
-            pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
-            for sheet in writer.book.worksheets:
-                for cells in sheet.iter_rows():
-                    for cell in cells:
-                        if isinstance(cell.value,str):
-                            cell.value = ILLEGAL_CHARACTERS_RE.sub("",cell.value)[:32767]
-                            cell.data_type = "s"
-        st.download_button("Export evaluation Excel", buf.getvalue(), "evaluation_results.xlsx", key="ev_export")
-    st.caption("Adjust weights to recalculate cached judgments without another API call. Resume uses the current session cache; local checkpoint is saved for recovery.")
+    with overview_tab:
+        a,b,c = st.columns(3)
+        a.metric("Evaluated", str(sum(report["evaluation_status"]=="Evaluated"))+" / "+str(len(report)))
+        b.metric("Average score", f"{scored['evaluation_score'].mean():.2f}" if len(scored) else "—")
+        c.metric("Pass rate", f"{(scored['evaluation_result']=='Pass').mean():.2%}" if len(scored) else "—")
+        st.subheader("Overall Evaluation Report")
+        verdict_cols = st.columns(3)
+        for col, label in zip(verdict_cols, ("Pass","Not pass","Review required")):
+            col.metric(label, int((report["evaluation_result"]==label).sum()))
+        if len(scored):
+            means = scored[names].mean().dropna()
+            st.bar_chart(means, horizontal=True)
+        verdict_counts = report["evaluation_result"].value_counts().reindex(["Pass","Not pass","Review required"], fill_value=0)
+        st.bar_chart(verdict_counts)
+        if engine == "Hybrid NLG":
+            cols = st.columns(3)
+            for col,n in zip(cols,("precision","recall","f1_score")):
+                avg = report[n].dropna()
+                col.metric("Average "+n, f"{avg.mean():.2%}" if len(avg) else "—")
+            st.dataframe(pd.DataFrame([{n:report[n].sum() for n in ("tp","partial","fp","fn","ref","neutral")}]), hide_index=True)
+    with results_tab:
+        st.subheader("Testing Results")
+        search = st.text_input("Search question / number", key="ev_search")
+        status_filter = st.selectbox("Filter status", ["All","Pass","Not pass","Review required","Evaluation Error","Pending","Running","Skipped"], key="ev_filter")
+        visible = report
+        if search.strip():
+            mask = report["question"].astype(str).str.contains(search.strip(),case=False,regex=False) | report["number"].astype(str).str.contains(search.strip(),case=False,regex=False)
+            visible = visible[mask]
+        if status_filter != "All":
+            visible = visible[(visible["evaluation_result"] == status_filter) | (visible["evaluation_status"] == status_filter)]
+        st.caption(f"Showing {len(visible)} / {len(report)} questions. Export includes all questions.")
+        st.dataframe(visible, hide_index=True, use_container_width=True)
+    with cards_tab:
+        if st.session_state.get("ev_inspect",0) not in range(len(output)):
+            st.session_state["ev_inspect"] = 0
+        def move_card(delta):
+            st.session_state["ev_inspect"] = max(0,min(len(output)-1,st.session_state.get("ev_inspect",0)+delta))
+        prev, position, nxt = st.columns([1,4,1])
+        prev.button("Previous", key="ev_prev", on_click=move_card, args=(-1,), disabled=st.session_state.get("ev_inspect",0)==0)
+        nxt.button("Next", key="ev_next", on_click=move_card, args=(1,), disabled=st.session_state.get("ev_inspect",0)==len(output)-1)
+        selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
+        st.subheader("Question Report Card — No. "+str(output[selected]["number"]))
+        card = output[selected]
+        st.write(card["question"])
+        st.write("Status:", card["evaluation_status"], "| Result:", card["evaluation_result"] or "—")
+        metrics = st.columns(4)
+        for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
+            value = card.get(n)
+            col.metric(n.replace("_"," ").title(), f"{value*(1 if n == 'evaluation_score' else 100):.2f}%" if value is not None else "—")
+        if card.get("tp") is not None:
+            for col,n in zip(st.columns(6),("tp","partial","fp","fn","ref","neutral")):
+                col.metric(n.upper(),card[n])
+        if card["critical_mismatch"]:
+            st.error("Critical mismatch")
+        if card["review_required"]:
+            st.warning("Human review required")
+        left,right = st.columns(2)
+        left.markdown("**Expected answer**")
+        left.write(output[selected]["expected_answer"])
+        right.markdown("**Generated answer**")
+        right.write(output[selected]["generated_answer"])
+        st.write(output[selected]["evaluation_reason"])
+        st.markdown("**Missing points**")
+        st.write(card["missing_points"] or "—")
+        st.markdown("**Incorrect / unverified points**")
+        st.write(card["incorrect_points"] or "—")
+        st.dataframe(pd.DataFrame([{"Criterion":n,"Score":card[n],"Weight":weights[n]} for n in names]),hide_index=True)
+        details = cache.get(fingerprint(records[selected]),{}).get("result",{})
+        process = details.get("evaluation_process",{})
+        if process:
+            st.write(process["generated_instructions"])
+            st.markdown("**Ground Truth Key Points**")
+            st.dataframe(pd.DataFrame(process["ground_truth_key_points"]), hide_index=True)
+            st.markdown("**AI Key Points**")
+            st.dataframe(pd.DataFrame(process["ai_key_points"]), hide_index=True)
+            st.markdown("**Point-by-Point Analysis**")
+            st.dataframe(pd.DataFrame(process["point_by_point_analysis"]), hide_index=True)
+            for n in ("precision_reason","recall_reason","f1_reason","summary"):
+                st.markdown("**"+n.replace("_"," ").title()+"**")
+                st.write(details[n])
+    with results_tab:
+        if valid:
+            buf = io.BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                report.to_excel(writer, sheet_name="Evaluation", index=False)
+                pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, endpoint=endpoint)]).to_excel(writer, sheet_name="Configuration", index=False)
+                for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
+                    items = []
+                    for row in records:
+                        process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
+                        items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
+                    pd.DataFrame(items).to_excel(writer, sheet_name=title, index=False)
+                pd.DataFrame([dict(number=row["number"], generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for row in records]).to_excel(writer, sheet_name="Evaluation Process", index=False)
+                report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
+                pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
+                for sheet in writer.book.worksheets:
+                    for cells in sheet.iter_rows():
+                        for cell in cells:
+                            if isinstance(cell.value,str):
+                                cell.value = ILLEGAL_CHARACTERS_RE.sub("",cell.value)[:32767]
+                                cell.data_type = "s"
+            st.download_button("Export evaluation Excel", buf.getvalue(), "evaluation_results.xlsx", key="ev_export")
+        st.caption("Adjust weights to recalculate cached judgments without another API call. Resume uses the current session cache; local checkpoint is saved for recovery.")
 
 
 dashboard()
