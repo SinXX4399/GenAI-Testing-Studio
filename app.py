@@ -1,4 +1,6 @@
 import io
+import base64
+from PIL import Image
 import json
 import re
 import time
@@ -322,6 +324,29 @@ for button_col, label, statuses in [(d, "Retry errors", ("Error",)), (e, "Retry 
         launch(job)
         st.rerun()
 
+# Keep the image outside the refreshing fragment so its animation is not reset.
+cat_path = Path(__file__).with_name("fat-cat.gif")
+cat_uri = ""
+if active and cat_path.exists():
+    try:
+        with Image.open(cat_path) as image:
+            animated = getattr(image, "n_frames", 1) > 1
+        cat_uri = "data:image/gif;base64," + base64.b64encode(cat_path.read_bytes()).decode("ascii")
+        if not animated:
+            st.caption("fat-cat.gif has only one frame; replace it with an animated GIF.")
+    except (OSError, ValueError):
+        st.caption("Unable to read fat-cat.gif.")
+
+if active:
+    timer_area, mascot_area = st.columns([4, 1])
+    with timer_area:
+        st.caption("Batch test running — live progress below")
+    with mascot_area:
+        if cat_uri:
+            st.markdown('<img src="' + cat_uri + '" width="180" alt="Working cat">', unsafe_allow_html=True)
+        else:
+            st.markdown("## 🐈")
+
 @st.fragment(run_every=1)
 def dashboard():
     job = st.session_state.get("job")
@@ -354,13 +379,7 @@ def dashboard():
         elapsed = max(0, int(time.monotonic() - request_started))
         with st.container(border=True):
             st.markdown(f"**🔄 Processing question {running[0]} of {len(rows)}**")
-            timer, mascot = st.columns([4, 1])
-            timer.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
-            cat = Path(__file__).with_name("fat-cat.gif")
-            if cat.exists():
-                mascot.image(str(cat), width=110)
-            else:
-                mascot.markdown("## 🐈")
+            st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
             st.write(running[1]["question"])
             st.caption(request_phase + " Timer updates every second.")
     elif job.thread and job.thread.is_alive():
