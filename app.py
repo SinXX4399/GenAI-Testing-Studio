@@ -9,6 +9,8 @@ import pandas as pd
 import requests
 import streamlit as st
 from openpyxl import Workbook
+from openpyxl.styles import PatternFill, Font, Alignment
+from openpyxl.utils import get_column_letter
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
@@ -86,31 +88,45 @@ def format_references(citations):
                 names.append(name)
     return "\n".join(names)
 
-def export(rows):
+def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = ["question", "answer", "references"]
+    cols = list(source_columns or ["question"]) + ["answer", "references"]
     ws.append(cols)
-    for i, row in enumerate(rows, 2):
-        for j, key in enumerate(cols, 1):
-            value = row.get(key, "")
+    by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
+    originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
+    for i, original in enumerate(originals, 2):
+        row = by_source.get(i - 2, {})
+        values = list(original) + [row.get("answer", ""), row.get("references", "")]
+        for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
                 cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)[:32767]
                 cell.data_type = "s"
             else:
                 cell.value = value
+            if row.get("status") == "Error":
+                cell.fill = PatternFill("solid", fgColor="FFC7CE")
+                cell.font = Font(color="9C0006")
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
-    for col, width in zip("ABC", [65, 100, 65]):
-        ws.column_dimensions[col].width = width
+    for j in range(1, len(cols)+1):
+        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-1 else 65 if j == len(cols) else 30
+    ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 class Job:
-    def __init__(self, questions):
+    def __init__(self, questions, source_columns, source_rows, source_indices):
         self.rows = [dict(question=q, answer="", references="", source_documents="", raw_answer="", seconds=0, status="Pending", error="") for q in questions]
+        for row, idx in zip(self.rows, source_indices):
+            row["source_index"] = idx
+        self.source_columns = source_columns
+        self.source_rows = source_rows
+        self.total_elapsed = 0.0
+        self.run_started = None
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
@@ -127,7 +143,7 @@ class Job:
     def save(self):
         self.path.parent.mkdir(exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_bytes(export(self.snapshot()))
+        tmp.write_bytes(export(self.snapshot(), self.source_columns, self.source_rows))
         tmp.replace(self.path)
 
     def run(self, url, key, model, timeout, delay, mode, identity, streaming):
@@ -208,6 +224,11 @@ class Job:
             if self.stop.wait(delay):
                 break
 
+logo = Path(__file__).with_name("softnix-logo.png")
+if logo.exists():
+    st.image(str(logo), width=150)
+else:
+    st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
 st.caption("Batch question testing · Local workspace")
 job = st.session_state.get("job")
@@ -228,6 +249,7 @@ with st.sidebar:
 
 uploaded = st.file_uploader("Upload question workbook", type=["xlsx"], disabled=active)
 questions = []
+source_columns, source_rows, source_indices = [], [], []
 if uploaded:
     try:
         book = pd.ExcelFile(uploaded, engine="openpyxl")
@@ -235,7 +257,10 @@ if uploaded:
         df = book.parse(sheet)
         if len(df.columns):
             column = st.selectbox("Question column", list(df.columns), disabled=active)
-            questions = [str(q).strip() for q in df[column].dropna() if str(q).strip()]
+            source_columns = [str(c) for c in df.columns]
+            source_rows = df.astype(object).where(pd.notna(df), None).values.tolist()
+            source_indices = [i for i, q in enumerate(df[column]) if pd.notna(q) and str(q).strip()]
+            questions = [str(df[column].iloc[i]).strip() for i in source_indices]
             st.caption(f"{len(questions)} questions loaded")
             st.dataframe(df.head(5), use_container_width=True)
     except Exception as exc:
@@ -243,13 +268,22 @@ if uploaded:
 
 def launch(job):
     job.stop.clear()
-    job.thread = threading.Thread(target=job.run, args=(url, key, model, timeout, delay, mode, identity, streaming), daemon=True)
+    job.service_label = model or "Waiting for service name from API"
+    job.run_started = time.monotonic()
+    def worker():
+        try:
+            job.run(url, key, model, timeout, delay, mode, identity, streaming)
+        finally:
+            with job.lock:
+                job.total_elapsed += time.monotonic() - job.run_started
+                job.run_started = None
+    job.thread = threading.Thread(target=worker, daemon=True)
     job.thread.start()
 
 ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(key.strip()) and bool((identity if default else model).strip())
 a,b,c,d = st.columns(4)
 if a.button("Start new test", disabled=active or not questions or not ready, type="primary"):
-    job = Job(questions)
+    job = Job(questions, source_columns, source_rows, source_indices)
     job.save()
     st.session_state.job = job
     launch(job)
@@ -278,12 +312,25 @@ def dashboard():
         rows = [r.copy() for r in job.rows]
         request_started = job.request_started
         request_phase = job.request_phase
+        total_elapsed = job.total_elapsed + (time.monotonic() - job.run_started if job.run_started is not None else 0)
+    service = next((r["service_name"] for r in reversed(rows) if r.get("service_name")), job.service_label)
+    st.markdown("**Active service:** " + service)
+    finished = [r for r in rows if r["status"] in ("Success", "Error")]
+    t1, t2 = st.columns(2)
+    t1.metric("Total elapsed time", f"{int(total_elapsed)//3600:02d}:{int(total_elapsed)//60%60:02d}:{int(total_elapsed)%60:02d}")
+    t2.metric("Average time / completed question", f"{sum(r['seconds'] for r in finished)/len(finished):.2f} s" if finished else "—")
     running = next(((i, r) for i, r in enumerate(rows, 1) if r["status"] == "Running"), None)
     if running and request_started is not None:
         elapsed = max(0, int(time.monotonic() - request_started))
         with st.container(border=True):
             st.markdown(f"**🔄 Processing question {running[0]} of {len(rows)}**")
-            st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+            timer, mascot = st.columns([4, 1])
+            timer.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+            cat = Path(__file__).with_name("fat-cat.gif")
+            if cat.exists():
+                mascot.image(str(cat), width=110)
+            else:
+                mascot.markdown("## 🐈")
             st.write(running[1]["question"])
             st.caption(request_phase + " Timer updates every second.")
     elif job.thread and job.thread.is_alive():
@@ -305,7 +352,12 @@ def dashboard():
         st.error(job.failure)
     elif job.run_errors == 2:
         st.warning("2 questions failed in this run. One more error will stop testing.")
-    st.dataframe(pd.DataFrame(rows)[["status", "question", "answer", "references"]], use_container_width=True, hide_index=True)
+    failed = [{"Question no.": i, "Excel row": r["source_index"] + 2, "Question": r["question"], "Error": r["error"], "Seconds": r["seconds"]} for i, r in enumerate(rows, 1) if r["status"] == "Error"]
+    if failed:
+        st.error("Failed questions: " + ", ".join(str(r["Question no."]) for r in failed))
+        st.dataframe(pd.DataFrame(failed), hide_index=True, use_container_width=True)
+    view = pd.DataFrame(rows)[["status", "question", "answer", "references"]]
+    st.dataframe(view, use_container_width=True, hide_index=True, column_config={"status": st.column_config.TextColumn("Status", width="small", pinned=True)})
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
     with st.expander("Full answer / error / citations"):
@@ -321,7 +373,7 @@ def dashboard():
         st.text(rows[selected].get("raw_answer", ""))
         st.markdown("**Raw citations (including tools)**")
         st.text(rows[selected].get("citations", ""))
-    st.download_button("Export Excel", export(rows), "test_results.xlsx")
+    st.download_button("Export Excel", export(rows, job.source_columns, job.source_rows), "test_results.xlsx")
     st.caption("Local checkpoint: " + str(job.path))
     if active and not job.thread.is_alive():
         st.rerun()
