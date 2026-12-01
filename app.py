@@ -535,6 +535,24 @@ INPUT:
             raise ValueError("Invalid list: "+n)
     return result
 
+def evaluation_error_type(exc):
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "Timeout"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Connection Error"
+    if isinstance(exc, json.JSONDecodeError):
+        return "JSON Error"
+    msg = str(exc).lower()
+    if msg.startswith("http "):
+        return "API Error"
+    if "counts" in msg:
+        return "Count Mismatch"
+    if any(x in msg for x in ("key point", "gt match", "ai match", "gt id", "ai id", "classification")):
+        return "Key Point Error"
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return "Schema Error"
+    return type(exc).__name__
+
 class EvaluationWorker:
     def __init__(self):
         self.lock = threading.RLock()
@@ -548,6 +566,8 @@ class EvaluationWorker:
         self.run_started = None
         self.path = Path("evaluation_checkpoints") / (uuid.uuid4().hex + ".json")
         self.checkpoint_error = ""
+        self.error_streak = []
+        self.critical_stop = False
 
     def save(self):
         try:
@@ -563,6 +583,9 @@ class EvaluationWorker:
             return
         self.stop.clear()
         self.paused = False
+        with self.lock:
+            self.error_streak = []
+            self.critical_stop = False
         def run():
             with self.lock:
                 self.run_started = time.monotonic()
@@ -579,10 +602,18 @@ class EvaluationWorker:
                         result = evaluate_one(row, engine, endpoint, key, timeout)
                         entry = dict(status="Evaluated", result=result)
                     except Exception as exc:
-                        entry = dict(status="Evaluation Error", error=type(exc).__name__+": "+str(exc).replace(key,"[REDACTED]")[:500])
+                        entry = dict(status="Evaluation Error", error_type=evaluation_error_type(exc), error=type(exc).__name__+": "+str(exc).replace(key,"[REDACTED]")[:500])
                     with self.lock:
                         entry["seconds"] = time.monotonic()-started
                         self.cache[token] = entry
+                        if entry["status"] == "Evaluation Error":
+                            self.error_streak.append((row["number"], entry["error_type"], entry["error"]))
+                            if len(self.error_streak) >= 4:
+                                self.critical_stop = True
+                                self.paused = True
+                                self.stop.set()
+                        else:
+                            self.error_streak.clear()
                         self.current = None
                         self.started = None
                         self.save()
@@ -597,7 +628,19 @@ class EvaluationWorker:
 
 @st.fragment(run_every=2)
 def evaluation_workspace():
-    st.header("AI Evaluation Studio · V2.1.2")
+    st.header("AI Evaluation Studio · V2.1.3")
+    existing_worker = st.session_state.get("evaluation_worker")
+    if existing_worker is not None:
+        with existing_worker.lock:
+            streak = list(existing_worker.error_streak)
+            stopped = existing_worker.critical_stop
+        if stopped:
+            st.markdown("## :red[🚨 CRITICAL ERROR — EVALUATION STOPPED]")
+            st.error("4 consecutive evaluation errors. Check the Evaluator API or JSON response before resuming.")
+            for number, kind, detail in streak:
+                st.text(f"Question {number} | {kind}: {detail}")
+        elif len(streak) == 3:
+            st.warning("3 consecutive evaluation errors. One more error will stop evaluation.")
     config_tab, overview_tab, results_tab, cards_tab = st.tabs(["Configuration", "Overview", "Testing Results", "Report Cards"])
     with config_tab:
         names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
@@ -727,6 +770,11 @@ def evaluation_workspace():
             item[n] = result.get("counts",{}).get(n)
         if not row["expected_answer"].strip() and row["generation_status"] in ("Success","Review"):
             item.update(evaluation_status="Skipped", evaluation_result="Review required", evaluation_reason="Missing ground truth")
+    for item,row in zip(output,records):
+        entry = cache.get(fingerprint(row),{})
+        item["error_type"] = entry.get("error_type","")
+        item["error_detail"] = entry.get("error","") if item["evaluation_status"] == "Evaluation Error" else ""
+        item["display_result"] = "Error" if item["evaluation_status"] == "Evaluation Error" else item["evaluation_result"] or item["evaluation_status"]
     report = pd.DataFrame(output)
     if report.empty:
         return
@@ -762,7 +810,11 @@ def evaluation_workspace():
         if status_filter != "All":
             visible = visible[(visible["evaluation_result"] == status_filter) | (visible["evaluation_status"] == status_filter)]
         st.caption(f"Showing {len(visible)} / {len(report)} questions. Export includes all questions.")
-        st.dataframe(visible, hide_index=True, use_container_width=True)
+        first = ["display_result","number","error_type","error_detail","evaluation_score","precision","recall","f1_score","question","expected_answer","generated_answer"]
+        ordered = first + [c for c in visible.columns if c not in first]
+        colors = {"Pass":"#16803c","Not pass":"#dc2626","Error":"#dc2626","Review required":"#d97706","Running":"#2563eb","Pending":"#64748b","Skipped":"#64748b"}
+        styled = visible[ordered].style.map(lambda v: "color: "+colors.get(v,"#64748b")+"; font-weight: bold", subset=["display_result"]).map(lambda v: "color: #dc2626" if v else "", subset=["error_type","error_detail"])
+        st.dataframe(styled, hide_index=True, use_container_width=True, column_config={"display_result":st.column_config.TextColumn("Evaluation Result", pinned=True),"number":st.column_config.TextColumn("No."),"error_type":"Error Type","error_detail":"Error Detail"})
     with cards_tab:
         if st.session_state.get("ev_inspect",0) not in range(len(output)):
             st.session_state["ev_inspect"] = 0
@@ -775,6 +827,8 @@ def evaluation_workspace():
         st.subheader("Question Report Card — No. "+str(output[selected]["number"]))
         card = output[selected]
         st.write(card["question"])
+        if card["evaluation_status"] == "Evaluation Error":
+            st.error(card["error_type"] + ": " + card["error_detail"])
         st.write("Status:", card["evaluation_status"], "| Result:", card["evaluation_result"] or "—")
         metrics = st.columns(4)
         for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
