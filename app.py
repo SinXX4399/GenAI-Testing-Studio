@@ -12,11 +12,26 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
 
+def format_references(citations):
+    """List API-provided document names, not tool outputs or inferred sources."""
+    names = []
+    if not isinstance(citations, list):
+        return ""
+    for item in citations:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("document_name")
+        if isinstance(name, str):
+            name = name.strip()
+            if name and name.casefold() != "tools" and name not in names:
+                names.append(name)
+    return "\n".join(names)
+
 def export(rows):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = ["question", "answer", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
+    cols = ["question", "answer", "references", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
     ws.append(cols)
     for i, row in enumerate(rows, 2):
         for j, key in enumerate(cols, 1):
@@ -28,7 +43,7 @@ def export(rows):
             else:
                 cell.value = value
     ws.freeze_panes = "A2"
-    for col, width in zip("ABCDE", [65, 100, 15, 15, 45]):
+    for col, width in zip("ABCDEF", [65, 100, 65, 15, 15, 45]):
         ws.column_dimensions[col].width = width
     buf = io.BytesIO()
     wb.save(buf)
@@ -36,7 +51,7 @@ def export(rows):
 
 class Job:
     def __init__(self, questions):
-        self.rows = [dict(question=q, answer="", seconds=0, status="Pending", error="") for q in questions]
+        self.rows = [dict(question=q, answer="", references="", seconds=0, status="Pending", error="") for q in questions]
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
@@ -82,7 +97,7 @@ class Job:
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
                 usage = data.get("usage_metadata") or data.get("usage") or {}
-                update = dict(answer=answer, status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
+                update = dict(answer=answer, references=format_references(data.get("citations", [])), status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
                 update = dict(status="Error", error=type(exc).__name__ + (": " + str(exc) if isinstance(exc, ValueError) else ""))
             with self.lock:
@@ -178,6 +193,9 @@ def dashboard():
         st.write(rows[selected].get("answer", ""))
         if rows[selected].get("error"):
             st.error(rows[selected]["error"])
+        st.markdown("**References**")
+        st.text(rows[selected].get("references") or "No document names returned by API")
+        st.markdown("**Raw citations (including tools)**")
         st.text(rows[selected].get("citations", ""))
     st.download_button("Export Excel", export(rows), "test_results.xlsx")
     st.caption("Local checkpoint: " + str(job.path))
