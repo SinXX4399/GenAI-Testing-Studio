@@ -171,7 +171,8 @@ def dashboard():
     if job.failure:
         st.error(job.failure)
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
-    selected = st.selectbox("Inspect question", range(len(rows)), format_func=lambda i: f"{i+1}. {rows[i}['question'][:90]}")
+    labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
+    selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
     with st.expander("Full answer / error / citations"):
         st.write(rows[selected]["question"])
         st.write(rows[selected].get("answer", ""))
