@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import time
 import uuid
 import threading
@@ -11,6 +12,23 @@ from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
+
+def split_answer(answer):
+    """Separate an explicit reference section; retain original text otherwise."""
+    pattern = re.compile(
+        r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*|__)?"
+        r"(?:อ้างอิง|แหล่งอ้างอิง|เอกสารอ้างอิง|แหล่งที่มา|References|Sources|Citations)"
+        r"(?:\*\*|__)?[ \t]*(?:[:：][ \t]*(?:\*\*|__)?[ \t]*|(?=\r?$))",
+        re.MULTILINE | re.IGNORECASE,
+    )
+    matches = list(pattern.finditer(answer))
+    if matches:
+        match = matches[-1]
+        body = answer[:match.start()].rstrip()
+        refs = answer[match.end():].strip()
+        if body and refs:
+            return body, refs
+    return answer, ""
 
 def format_references(citations):
     """List API-provided document names, not tool outputs or inferred sources."""
@@ -31,7 +49,7 @@ def export(rows):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = ["question", "answer", "references", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
+    cols = ["question", "answer", "references", "source_documents", "raw_answer", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
     ws.append(cols)
     for i, row in enumerate(rows, 2):
         for j, key in enumerate(cols, 1):
@@ -43,7 +61,7 @@ def export(rows):
             else:
                 cell.value = value
     ws.freeze_panes = "A2"
-    for col, width in zip("ABCDEF", [65, 100, 65, 15, 15, 45]):
+    for col, width in zip("ABCDEFGH", [65, 100, 65, 65, 100, 15, 15, 45]):
         ws.column_dimensions[col].width = width
     buf = io.BytesIO()
     wb.save(buf)
@@ -51,7 +69,7 @@ def export(rows):
 
 class Job:
     def __init__(self, questions):
-        self.rows = [dict(question=q, answer="", references="", seconds=0, status="Pending", error="") for q in questions]
+        self.rows = [dict(question=q, answer="", references="", source_documents="", raw_answer="", seconds=0, status="Pending", error="") for q in questions]
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
@@ -96,8 +114,9 @@ class Job:
                 answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
+                clean_answer, references = split_answer(answer)
                 usage = data.get("usage_metadata") or data.get("usage") or {}
-                update = dict(answer=answer, references=format_references(data.get("citations", [])), status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
+                update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
                 update = dict(status="Error", error=type(exc).__name__ + (": " + str(exc) if isinstance(exc, ValueError) else ""))
             with self.lock:
@@ -194,7 +213,11 @@ def dashboard():
         if rows[selected].get("error"):
             st.error(rows[selected]["error"])
         st.markdown("**References**")
-        st.text(rows[selected].get("references") or "No document names returned by API")
+        st.text(rows[selected].get("references") or "No explicit reference section found")
+        st.markdown("**Source documents (API)**")
+        st.text(rows[selected].get("source_documents") or "No document names returned by API")
+        st.markdown("**Original answer**")
+        st.text(rows[selected].get("raw_answer", ""))
         st.markdown("**Raw citations (including tools)**")
         st.text(rows[selected].get("citations", ""))
     st.download_button("Export Excel", export(rows), "test_results.xlsx")
