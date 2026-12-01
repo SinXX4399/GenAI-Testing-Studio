@@ -132,6 +132,7 @@ class Job:
         self.thread = None
         self.failure = ""
         self.run_errors = 0
+        self.consecutive_failures = []
         self.request_started = None
         self.request_phase = ""
         self.path = Path("results") / (uuid.uuid4().hex + ".xlsx")
@@ -149,7 +150,7 @@ class Job:
     def run(self, url, key, model, timeout, delay, mode, identity, streaming):
         self.failure = ""
         self.run_errors = 0
-        for row in self.rows:
+        for question_number, row in enumerate(self.rows, 1):
             if self.stop.is_set():
                 break
             if row["status"] != "Pending":
@@ -215,12 +216,18 @@ class Job:
             except OSError:
                 self.failure = "Checkpoint failed. Export results before closing."
                 break
-            if update["status"] == "Error":
-                self.run_errors += 1
-                if self.run_errors >= 3:
-                    self.failure = "Auto-stopped: 3 questions failed in this run. Check errors before resuming or retrying."
-                    self.stop.set()
-                    break
+            with self.lock:
+                if update["status"] == "Error":
+                    self.run_errors += 1
+                    self.consecutive_failures.append((question_number, row["error"]))
+                    if self.run_errors >= 4:
+                        self.failure = "Auto-stopped: 4 consecutive questions failed."
+                        self.stop.set()
+                else:
+                    self.run_errors = 0
+                    self.consecutive_failures.clear()
+            if self.stop.is_set():
+                break
             if self.stop.wait(delay):
                 break
 
@@ -312,7 +319,17 @@ def dashboard():
         rows = [r.copy() for r in job.rows]
         request_started = job.request_started
         request_phase = job.request_phase
+        streak = list(job.consecutive_failures)
+        failure = job.failure
         total_elapsed = job.total_elapsed + (time.monotonic() - job.run_started if job.run_started is not None else 0)
+    if len(streak) >= 4:
+        with st.container(border=True):
+            st.markdown("## :red[🚨 CRITICAL ERROR — TESTING STOPPED]")
+            st.error("4 consecutive questions failed. Check the API before resuming.")
+            for number, detail in streak:
+                st.text(f"Question {number}: {detail}")
+    elif len(streak) == 3:
+        st.warning("3 consecutive errors. One more will stop testing.")
     service = next((r["service_name"] for r in reversed(rows) if r.get("service_name")), job.service_label)
     st.markdown("**Active service:** " + service)
     finished = [r for r in rows if r["status"] in ("Success", "Error")]
@@ -348,10 +365,8 @@ def dashboard():
     for col, label, value in zip(cols, ["Total", "Success", "Errors", "Remaining"], [len(rows), ok, errors, len(rows)-done]):
         col.metric(label, value)
     st.progress(done / len(rows))
-    if job.failure:
-        st.error(job.failure)
-    elif job.run_errors == 2:
-        st.warning("2 questions failed in this run. One more error will stop testing.")
+    if failure and len(streak) < 4:
+        st.error(failure)
     failed = [{"Question no.": i, "Excel row": r["source_index"] + 2, "Question": r["question"], "Error": r["error"], "Seconds": r["seconds"]} for i, r in enumerate(rows, 1) if r["status"] == "Error"]
     if failed:
         st.error("Failed questions: " + ", ".join(str(r["Question no."]) for r in failed))
