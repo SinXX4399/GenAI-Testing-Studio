@@ -117,6 +117,7 @@ class Job:
         self.failure = ""
         self.run_errors = 0
         self.request_started = None
+        self.request_phase = ""
         self.path = Path("results") / (uuid.uuid4().hex + ".xlsx")
 
     def snapshot(self):
@@ -141,6 +142,7 @@ class Job:
             with self.lock:
                 row["status"] = "Running"
                 self.request_started = start
+                self.request_phase = "Waiting for AI response…"
             http_status = None
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
@@ -148,19 +150,36 @@ class Job:
                     payload = dict(identity_key=identity, inputs={}, files=[], query=row["question"], conversation_id="", citation=True, response_mode="streaming" if streaming else "blocking")
                 else:
                     payload = dict(model=model, messages=[{"role": "user", "content": row["question"]}], stream=False)
-                with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=streaming) as response:
-                    http_status = response.status_code
-                    if http_status != 200:
-                        if http_status == 524:
-                            raise ValueError("HTTP 524: Gateway timed out waiting for the AI server.")
-                        detail = response.text[:2000]
-                        if key:
-                            detail = detail.replace(key, "[REDACTED]")
-                        raise ValueError(f"HTTP {http_status}: {detail}")
-                    if streaming and "text/event-stream" in response.headers.get("Content-Type", "").lower():
-                        data = read_stream(response)
-                    else:
-                        data = response.json()
+                attempt_stream = streaming
+                for attempt in range(2):
+                    try:
+                        http_status = None
+                        if mode == "Softnix Default API":
+                            payload["response_mode"] = "streaming" if attempt_stream else "blocking"
+                        with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=attempt_stream) as response:
+                            http_status = response.status_code
+                            if http_status != 200:
+                                if http_status == 524:
+                                    raise ValueError("HTTP 524: Gateway timed out waiting for the AI server.")
+                                detail = response.text[:2000]
+                                if key:
+                                    detail = detail.replace(key, "[REDACTED]")
+                                raise ValueError(f"HTTP {http_status}: {detail}")
+                            if attempt_stream and "text/event-stream" in response.headers.get("Content-Type", "").lower():
+                                data = read_stream(response)
+                            else:
+                                data = response.json()
+                        break
+                    except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+                        if attempt or self.stop.is_set():
+                            raise
+                        with self.lock:
+                            self.request_phase = "Connection interrupted. Retrying in 5 seconds using Blocking mode."
+                        if self.stop.wait(5):
+                            raise
+                        attempt_stream = False
+                        with self.lock:
+                            self.request_phase = "Retrying request (Blocking mode)…"
                 answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
@@ -168,7 +187,10 @@ class Job:
                 usage = data.get("usage_metadata") or data.get("usage") or {}
                 update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
-                update = dict(status="Error", error=type(exc).__name__ + (": " + str(exc) if isinstance(exc, ValueError) else ""))
+                detail = str(exc) if isinstance(exc, (ValueError, requests.exceptions.RequestException)) else ""
+                if key:
+                    detail = detail.replace(key, "[REDACTED]")
+                update = dict(status="Error", error=type(exc).__name__ + (": " + detail[:1000] if detail else ""))
             with self.lock:
                 row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2))
                 self.request_started = None
@@ -255,6 +277,7 @@ def dashboard():
     with job.lock:
         rows = [r.copy() for r in job.rows]
         request_started = job.request_started
+        request_phase = job.request_phase
     running = next(((i, r) for i, r in enumerate(rows, 1) if r["status"] == "Running"), None)
     if running and request_started is not None:
         elapsed = max(0, int(time.monotonic() - request_started))
@@ -262,7 +285,7 @@ def dashboard():
             st.markdown(f"**🔄 Processing question {running[0]} of {len(rows)}**")
             st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
             st.write(running[1]["question"])
-            st.caption("Waiting for AI response… Timer updates every second.")
+            st.caption(request_phase + " Timer updates every second.")
     elif job.thread and job.thread.is_alive():
         st.info("🔄 Working — saving results or preparing the next question…")
     elif job.failure:
