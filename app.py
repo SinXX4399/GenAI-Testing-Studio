@@ -13,6 +13,38 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
 
+def read_stream(response):
+    """Experimental SSE adapter; require an explicit completion event."""
+    chunks = []
+    metadata = {}
+    complete = False
+    response.encoding = "utf-8"
+    for line in response.iter_lines(decode_unicode=True):
+        if not line or not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            complete = True
+            break
+        event = json.loads(payload)
+        kind = event.get("event")
+        if kind == "error":
+            raise ValueError("Streaming API returned an error event")
+        for field in ("service_name", "model_name", "model", "conversation_id", "message_id", "citations", "usage_metadata"):
+            if field in event:
+                metadata[field] = event[field]
+        if kind in ("message", "agent_message") and isinstance(event.get("answer"), str):
+            chunks.append(event["answer"])
+        if kind in ("message_end", "done"):
+            if isinstance(event.get("answer"), str) and event["answer"]:
+                chunks = [event["answer"]]
+            complete = True
+            break
+    if not complete or not chunks:
+        raise ValueError("Incomplete or unsupported streaming response; try Blocking mode")
+    metadata["answer"] = "".join(chunks)
+    return metadata
+
 def split_answer(answer):
     """Separate an explicit reference section; retain original text otherwise."""
     pattern = re.compile(
@@ -74,6 +106,7 @@ class Job:
         self.stop = threading.Event()
         self.thread = None
         self.failure = ""
+        self.run_errors = 0
         self.path = Path("results") / (uuid.uuid4().hex + ".xlsx")
 
     def snapshot(self):
@@ -86,8 +119,9 @@ class Job:
         tmp.write_bytes(export(self.snapshot()))
         tmp.replace(self.path)
 
-    def run(self, url, key, model, timeout, delay, mode, identity):
+    def run(self, url, key, model, timeout, delay, mode, identity, streaming):
         self.failure = ""
+        self.run_errors = 0
         for row in self.rows:
             if self.stop.is_set():
                 break
@@ -100,17 +134,22 @@ class Job:
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
                 if mode == "Softnix Default API":
-                    payload = dict(identity_key=identity, inputs={}, files=[], query=row["question"], conversation_id="", citation=True, response_mode="blocking")
+                    payload = dict(identity_key=identity, inputs={}, files=[], query=row["question"], conversation_id="", citation=True, response_mode="streaming" if streaming else "blocking")
                 else:
                     payload = dict(model=model, messages=[{"role": "user", "content": row["question"]}], stream=False)
-                response = requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
-                http_status = response.status_code
-                if http_status != 200:
-                    detail = response.text[:2000]
-                    if key:
-                        detail = detail.replace(key, "[REDACTED]")
-                    raise ValueError(f"HTTP {http_status}: {detail}")
-                data = response.json()
+                with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=streaming) as response:
+                    http_status = response.status_code
+                    if http_status != 200:
+                        if http_status == 524:
+                            raise ValueError("HTTP 524: Gateway timed out waiting for the AI server.")
+                        detail = response.text[:2000]
+                        if key:
+                            detail = detail.replace(key, "[REDACTED]")
+                        raise ValueError(f"HTTP {http_status}: {detail}")
+                    if streaming and "text/event-stream" in response.headers.get("Content-Type", "").lower():
+                        data = read_stream(response)
+                    else:
+                        data = response.json()
                 answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
@@ -126,6 +165,12 @@ class Job:
             except OSError:
                 self.failure = "Checkpoint failed. Export results before closing."
                 break
+            if update["status"] == "Error":
+                self.run_errors += 1
+                if self.run_errors >= 3:
+                    self.failure = "Auto-stopped: 3 questions failed in this run. Check errors before resuming or retrying."
+                    self.stop.set()
+                    break
             if self.stop.wait(delay):
                 break
 
@@ -142,6 +187,7 @@ with st.sidebar:
     key = st.text_input("API key", type="password", key="key_" + mode, disabled=active)
     identity = st.text_input("Identity key", value="testing-studio", disabled=active) if default else ""
     model = st.text_input("Model / expert ID", disabled=active) if not default else ""
+    streaming = st.checkbox("Experimental streaming (Softnix)", value=False, disabled=active) if default else False
     timeout = st.number_input("Request timeout (seconds)", 5, 600, 300, disabled=active)
     delay = st.number_input("Delay between requests (seconds)", 0.0, 60.0, 1.0, disabled=active)
     st.caption("Each question starts a new conversation. Credentials are not saved to disk.")
@@ -163,7 +209,7 @@ if uploaded:
 
 def launch(job):
     job.stop.clear()
-    job.thread = threading.Thread(target=job.run, args=(url, key, model, timeout, delay, mode, identity), daemon=True)
+    job.thread = threading.Thread(target=job.run, args=(url, key, model, timeout, delay, mode, identity, streaming), daemon=True)
     job.thread.start()
 
 ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(key.strip()) and bool((identity if default else model).strip())
@@ -204,6 +250,8 @@ def dashboard():
     st.progress(done / len(rows))
     if job.failure:
         st.error(job.failure)
+    elif job.run_errors == 2:
+        st.warning("2 questions failed in this run. One more error will stop testing.")
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
