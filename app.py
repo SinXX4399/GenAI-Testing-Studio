@@ -305,7 +305,7 @@ def dashboard():
         st.error(job.failure)
     elif job.run_errors == 2:
         st.warning("2 questions failed in this run. One more error will stop testing.")
-    st.dataframe(pd.DataFrame(rows)[["question", "answer", "references"]], use_container_width=True)
+    st.dataframe(pd.DataFrame(rows)[["status", "question", "answer", "references"]], use_container_width=True, hide_index=True)
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
     with st.expander("Full answer / error / citations"):
