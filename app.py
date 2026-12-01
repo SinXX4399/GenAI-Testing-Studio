@@ -66,6 +66,13 @@ def response_failure(answer):
         return text[:1000]
     return ""
 
+def review_reason(answer):
+    text = answer.strip().lstrip("*# ").strip()
+    pattern = r"^(?:ขออภัย(?:ครับ|ค่ะ)?[\s,.:]*)?(?:คำถามนี้\s*ไม่สามารถตอบได้|ไม่สามารถตอบคำถามนี้ได้|ไม่พบข้อมูล(?:ในระบบ|ที่เกี่ยวข้อง)?|ข้อมูลไม่เพียงพอ(?:ที่จะตอบคำถาม)?|I cannot answer this question|No relevant information found)"
+    if re.match(pattern, text, re.I):
+        return text[:1000]
+    return ""
+
 def split_answer(answer):
     """Separate an explicit reference section; retain original text otherwise."""
     pattern = re.compile(
@@ -116,7 +123,10 @@ def export(rows, source_columns=None, source_rows=None):
                 cell.data_type = "s"
             else:
                 cell.value = value
-            if row.get("status") == "Fail":
+            if row.get("status") == "Review":
+                cell.fill = PatternFill("solid", fgColor="FCE4D6")
+                cell.font = Font(color="C65911")
+            elif row.get("status") == "Fail":
                 cell.fill = PatternFill("solid", fgColor="FFF2CC")
                 cell.font = Font(color="9C6500")
             elif row.get("status") == "Error":
@@ -215,8 +225,9 @@ class Job:
                     raise ValueError("Response content is not text")
                 clean_answer, references = split_answer(clean_status_text(answer))
                 failure_reason = response_failure(clean_answer)
+                review = review_reason(clean_answer) if not failure_reason else ""
                 usage = data.get("usage_metadata") or data.get("usage") or {}
-                update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Fail" if failure_reason else "Success", error=failure_reason, service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
+                update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Fail" if failure_reason else "Review" if review else "Success", error=failure_reason or review, service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
                 detail = str(exc) if isinstance(exc, (ValueError, requests.exceptions.RequestException)) else ""
                 if key:
@@ -302,7 +313,7 @@ def launch(job):
     job.thread.start()
 
 ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(key.strip()) and bool((identity if default else model).strip())
-a,b,c,d,e,f = st.columns(6)
+a,b,c,d,e,f,g = st.columns(7)
 if a.button("Start new test", disabled=active or not questions or not ready, type="primary"):
     job = Job(questions, source_columns, source_rows, source_indices)
     job.save()
@@ -315,7 +326,7 @@ if c.button("Resume pending", disabled=active or not job or not ready or not any
     launch(job)
     st.rerun()
 
-for button_col, label, statuses in [(d, "Retry errors", ("Error",)), (e, "Retry failed", ("Fail",)), (f, "Retry all unsuccessful", ("Fail", "Error"))]:
+for button_col, label, statuses in [(d, "Retry errors", ("Error",)), (e, "Retry failed", ("Fail",)), (f, "Retry all unsuccessful", ("Fail", "Error")), (g, "Retry review", ("Review",))]:
     if button_col.button(label, disabled=active or not job or not ready or not any(r["status"] in statuses for r in job.snapshot())):
         with job.lock:
             for row in job.rows:
@@ -370,7 +381,7 @@ def dashboard():
         st.warning("3 consecutive unsuccessful questions (Fail or Error). One more will stop testing.")
     service = next((r["service_name"] for r in reversed(rows) if r.get("service_name")), job.service_label)
     st.markdown("**Active service:** " + service)
-    finished = [r for r in rows if r["status"] in ("Success", "Fail", "Error")]
+    finished = [r for r in rows if r["status"] in ("Success", "Review", "Fail", "Error")]
     t1, t2 = st.columns(2)
     t1.metric("Total elapsed time", f"{int(total_elapsed)//3600:02d}:{int(total_elapsed)//60%60:02d}:{int(total_elapsed)%60:02d}")
     t2.metric("Average time / completed question", f"{sum(r['seconds'] for r in finished)/len(finished):.2f} s" if finished else "—")
@@ -386,20 +397,22 @@ def dashboard():
         st.info("🔄 Working — saving results or preparing the next question…")
     elif job.failure:
         st.caption("Testing stopped.")
-    elif all(r["status"] in ("Success", "Fail", "Error") for r in rows):
+    elif all(r["status"] in ("Success", "Review", "Fail", "Error") for r in rows):
         st.success("Testing finished. Results are ready to export.")
     else:
         st.caption("Testing paused. Resume pending questions to continue.")
     ok = sum(r["status"]=="Success" for r in rows)
     errors = sum(r["status"]=="Error" for r in rows)
     fails = sum(r["status"]=="Fail" for r in rows)
-    done = ok + errors + fails
-    cols = st.columns(5)
-    for col, label, value in zip(cols, ["Total", "Success", "Failed", "Errors", "Remaining"], [len(rows), ok, fails, errors, len(rows)-done]):
+    reviews = sum(r["status"]=="Review" for r in rows)
+    done = ok + errors + fails + reviews
+    cols = st.columns(6)
+    for col, label, value in zip(cols, ["Total", "Success", "Review", "Failed", "Errors", "Remaining"], [len(rows), ok, reviews, fails, errors, len(rows)-done]):
         col.metric(label, value)
     st.progress(done / len(rows))
     if done:
-        rate1, rate2 = st.columns(2)
+        rate1, rate2, rate3 = st.columns(3)
+        rate3.metric("Review rate", f"{reviews/done:.2%}")
         rate1.metric("Success rate", f"{ok/done:.2%}")
         rate2.metric("Failure rate (Fail + Error)", f"{(fails+errors)/done:.2%}")
     if failure and len(streak) < 4:
@@ -408,8 +421,12 @@ def dashboard():
     if failed:
         st.error("Failed questions: " + ", ".join(str(r["Question no."]) for r in failed))
         st.dataframe(pd.DataFrame(failed), hide_index=True, use_container_width=True)
+    review_rows = [{"Question no.": i, "Excel row": r["source_index"] + 2, "Question": r["question"], "Reason": r["error"]} for i,r in enumerate(rows,1) if r["status"] == "Review"]
+    if review_rows:
+        st.warning("Questions requiring review: " + ", ".join(str(r["Question no."]) for r in review_rows))
+        st.dataframe(pd.DataFrame(review_rows), hide_index=True, use_container_width=True)
     view = pd.DataFrame(rows)[["status", "question", "answer", "references"]]
-    st.dataframe(view.style.map(lambda v: {"Success": "color: #16803c", "Fail": "color: #a16207", "Error": "color: #dc2626"}.get(v, ""), subset=["status"]), use_container_width=True, hide_index=True, column_config={"status": st.column_config.TextColumn("Status", width="small", pinned=True)})
+    st.dataframe(view.style.map(lambda v: {"Success": "color: #16803c", "Review": "color: #d97706", "Fail": "color: #a16207", "Error": "color: #dc2626"}.get(v, ""), subset=["status"]), use_container_width=True, hide_index=True, column_config={"status": st.column_config.TextColumn("Status", width="small", pinned=True)})
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
     with st.expander("Full answer / error / citations"):
@@ -483,12 +500,12 @@ def evaluation_workspace():
             return
         for i,(_,row) in enumerate(frame.iterrows(),1):
             answer = str(row[g])
-            records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Fail" if response_failure(answer) else "Success"))
+            records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
     # Bind cached judgments to the exact input, not row number alone.
     cache = st.session_state.setdefault("evaluation_cache", {})
     def fingerprint(row):
         return json.dumps(row, sort_keys=True, ensure_ascii=False)
-    eligible = [r for r in records if r["generation_status"] == "Success" and r["expected_answer"].strip() and r["generated_answer"].strip()]
+    eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
     if st.button("Evaluate / retry errors", disabled=not valid or not key.strip() or not endpoint.startswith("https://") or not eligible or active, key="ev_start"):
         progress = st.progress(0)
         for i,row in enumerate(eligible,1):
