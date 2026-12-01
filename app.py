@@ -90,7 +90,7 @@ def export(rows):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = ["question", "answer", "references", "source_documents", "raw_answer", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
+    cols = ["question", "answer", "references"]
     ws.append(cols)
     for i, row in enumerate(rows, 2):
         for j, key in enumerate(cols, 1):
@@ -102,7 +102,7 @@ def export(rows):
             else:
                 cell.value = value
     ws.freeze_panes = "A2"
-    for col, width in zip("ABCDEFGH", [65, 100, 65, 65, 100, 15, 15, 45]):
+    for col, width in zip("ABC", [65, 100, 65]):
         ws.column_dimensions[col].width = width
     buf = io.BytesIO()
     wb.save(buf)
@@ -282,7 +282,7 @@ def dashboard():
         st.error(job.failure)
     elif job.run_errors == 2:
         st.warning("2 questions failed in this run. One more error will stop testing.")
-    st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    st.dataframe(pd.DataFrame(rows)[["question", "answer", "references"]], use_container_width=True)
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
     with st.expander("Full answer / error / citations"):
