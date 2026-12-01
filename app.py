@@ -1,4 +1,5 @@
 import io
+import json
 import time
 import uuid
 import threading
@@ -15,7 +16,7 @@ def export(rows):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = ["question", "answer", "seconds", "status", "error"]
+    cols = ["question", "answer", "seconds", "status", "error", "http_status", "service_name", "model_name", "citations", "conversation_id", "message_id", "input_tokens", "output_tokens", "total_tokens"]
     ws.append(cols)
     for i, row in enumerate(rows, 2):
         for j, key in enumerate(cols, 1):
@@ -52,7 +53,7 @@ class Job:
         tmp.write_bytes(export(self.snapshot()))
         tmp.replace(self.path)
 
-    def run(self, url, key, model, timeout, delay):
+    def run(self, url, key, model, timeout, delay, mode, identity):
         self.failure = ""
         for row in self.rows:
             if self.stop.is_set():
@@ -62,19 +63,30 @@ class Job:
             start = time.monotonic()
             with self.lock:
                 row["status"] = "Running"
+            http_status = None
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
-                response = requests.post(url, headers=headers, json={"model": model, "messages": [{"role": "user", "content": row["question"]}], "stream": False}, timeout=timeout, allow_redirects=False)
-                if response.status_code != 200:
-                    raise ValueError("HTTP " + str(response.status_code))
-                answer = response.json()["choices"][0]["message"]["content"]
+                if mode == "Softnix Default API":
+                    payload = dict(identity_key=identity, inputs={}, files=[], query=row["question"], conversation_id="", citation=True, response_mode="blocking")
+                else:
+                    payload = dict(model=model, messages=[{"role": "user", "content": row["question"]}], stream=False)
+                response = requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
+                http_status = response.status_code
+                if http_status != 200:
+                    detail = response.text[:2000]
+                    if key:
+                        detail = detail.replace(key, "[REDACTED]")
+                    raise ValueError(f"HTTP {http_status}: {detail}")
+                data = response.json()
+                answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                 if not isinstance(answer, str):
                     raise ValueError("Response content is not text")
-                update = dict(answer=answer, status="Success", error="")
+                usage = data.get("usage_metadata") or data.get("usage") or {}
+                update = dict(answer=answer, status="Success", error="", service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
                 update = dict(status="Error", error=type(exc).__name__ + (": " + str(exc) if isinstance(exc, ValueError) else ""))
             with self.lock:
-                row.update(update, seconds=round(time.monotonic()-start, 2))
+                row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2))
             try:
                 self.save()
             except OSError:
@@ -89,12 +101,16 @@ job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
     st.header("Connection")
-    url = st.text_input("Chat completions endpoint", placeholder="https://your-server/v1/chat/completions", disabled=active)
-    key = st.text_input("API key", type="password", disabled=active)
-    model = st.text_input("Model / expert ID", disabled=active)
-    timeout = st.number_input("Request timeout (seconds)", 5, 600, 120, disabled=active)
+    mode = st.selectbox("API type", ["Softnix Default API", "OpenAI Compatible API"], disabled=active)
+    default = mode == "Softnix Default API"
+    endpoint = "https://genai.softnix.ai/external/api/chat-messages" if default else "https://genai.softnix.ai/external/openai/chat/completions"
+    url = st.text_input("API endpoint", value=endpoint, key="url_" + mode, disabled=active)
+    key = st.text_input("API key", type="password", key="key_" + mode, disabled=active)
+    identity = st.text_input("Identity key", value="testing-studio", disabled=active) if default else ""
+    model = st.text_input("Model / expert ID", disabled=active) if not default else ""
+    timeout = st.number_input("Request timeout (seconds)", 5, 600, 300, disabled=active)
     delay = st.number_input("Delay between requests (seconds)", 0.0, 60.0, 1.0, disabled=active)
-    st.caption("OpenAI-compatible, non-streaming API only. Credentials are not saved to disk.")
+    st.caption("Each question starts a new conversation. Credentials are not saved to disk.")
 
 uploaded = st.file_uploader("Upload question workbook", type=["xlsx"], disabled=active)
 questions = []
@@ -113,11 +129,11 @@ if uploaded:
 
 def launch(job):
     job.stop.clear()
-    job.thread = threading.Thread(target=job.run, args=(url, key, model, timeout, delay), daemon=True)
+    job.thread = threading.Thread(target=job.run, args=(url, key, model, timeout, delay, mode, identity), daemon=True)
     job.thread.start()
 
-ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(model.strip())
-a,b,c = st.columns(3)
+ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(key.strip()) and bool((identity if default else model).strip())
+a,b,c,d = st.columns(4)
 if a.button("Start new test", disabled=active or not questions or not ready, type="primary"):
     job = Job(questions)
     job.save()
@@ -127,6 +143,14 @@ if a.button("Start new test", disabled=active or not questions or not ready, typ
 if b.button("Stop after current request", disabled=not active):
     job.stop.set()
 if c.button("Resume pending", disabled=active or not job or not ready or not any(r["status"]=="Pending" for r in job.snapshot())):
+    launch(job)
+    st.rerun()
+
+if d.button("Retry errors", disabled=active or not job or not ready or not any(r["status"]=="Error" for r in job.snapshot())):
+    with job.lock:
+        for row in job.rows:
+            if row["status"] == "Error":
+                row.update(status="Pending", error="", seconds=0, http_status=None)
     launch(job)
     st.rerun()
 
@@ -147,6 +171,13 @@ def dashboard():
     if job.failure:
         st.error(job.failure)
     st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    selected = st.selectbox("Inspect question", range(len(rows)), format_func=lambda i: f"{i+1}. {rows[i}['question'][:90]}")
+    with st.expander("Full answer / error / citations"):
+        st.write(rows[selected]["question"])
+        st.write(rows[selected].get("answer", ""))
+        if rows[selected].get("error"):
+            st.error(rows[selected]["error"])
+        st.text(rows[selected].get("citations", ""))
     st.download_button("Export Excel", export(rows), "test_results.xlsx")
     st.caption("Local checkpoint: " + str(job.path))
     if active and not job.thread.is_alive():
