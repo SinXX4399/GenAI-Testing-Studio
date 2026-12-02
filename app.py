@@ -192,13 +192,18 @@ def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = list(source_columns or ["question"]) + ["answer", "references"]
+    cols = list(source_columns or ["question"]) + ["answer", "references", "status", "reason"]
     ws.append(cols)
     by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        values = list(original) + [row.get("answer", ""), row.get("references", "")]
+        references = "\n".join(dict.fromkeys(line for field in ("references", "source_documents") for line in (row.get(field) or "").splitlines() if line.strip()))
+        reason = row.get("error") or ""
+        error_type = row.get("error_type") or ""
+        if row.get("status") in ("Error", "Fail") and error_type and error_type.casefold() not in reason.casefold():
+            reason = f"{error_type}: {reason}" if reason else error_type
+        values = list(original) + [row.get("answer", ""), references, row.get("status", ""), reason]
         for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
@@ -215,10 +220,14 @@ def export(rows, source_columns=None, source_rows=None):
             elif row.get("status") == "Error":
                 cell.fill = PatternFill("solid", fgColor="FFC7CE")
                 cell.font = Font(color="9C0006")
+            if j == len(cols)-1 and row.get("status") in ("Success", "Fail", "Review", "Error"):
+                fill, font = {"Success": ("C6EFCE", "006100"), "Fail": ("FFC7CE", "9C0006"), "Review": ("FFF2CC", "9C6500"), "Error": ("FFC7CE", "9C0006")}[row["status"]]
+                cell.fill = PatternFill("solid", fgColor=fill)
+                cell.font = Font(color=font, bold=True)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
     for j in range(1, len(cols)+1):
-        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-1 else 65 if j == len(cols) else 30
+        ws.column_dimensions[get_column_letter(j)].width = {len(cols)-3: 100, len(cols)-2: 65, len(cols)-1: 16, len(cols): 65}.get(j, 30)
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
