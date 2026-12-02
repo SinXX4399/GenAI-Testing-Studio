@@ -262,13 +262,13 @@ def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = list(source_columns or ["question"]) + ["answer", "references", "testing_status", "error_type", "error_detail", "retry_count", "retry_history"]
+    cols = list(source_columns or ["question"]) + ["answer", "references"]
     ws.append(cols)
     by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        values = list(original) + [row.get("answer", ""), row.get("references", ""), row.get("status",""), row.get("error_type",""), row.get("error",""), row.get("retry_count",0), json.dumps(row.get("retry_history",[]),ensure_ascii=False)]
+        values = list(original) + [row.get("answer", ""), row.get("references", "")]
         for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
@@ -288,7 +288,7 @@ def export(rows, source_columns=None, source_rows=None):
             cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
     for j in range(1, len(cols)+1):
-        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-6 else 65 if j in (len(cols)-5,len(cols)-2,len(cols)) else 30
+        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-1 else 65 if j == len(cols) else 30
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
@@ -424,7 +424,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.1.6")
+st.caption("Batch question testing · Local workspace · V2.1.7")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -871,7 +871,7 @@ class EvaluationWorker:
 
 @st.fragment(run_every=2)
 def evaluation_workspace():
-    st.header("AI Evaluation Studio · V2.1.6")
+    st.header("AI Evaluation Studio · V2.1.7")
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
         with existing_worker.lock:
@@ -1143,8 +1143,8 @@ def evaluation_workspace():
         if valid:
             buf = io.BytesIO()
             with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                report.to_excel(writer, sheet_name="Evaluation", index=False)
-                pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model, **ev_policy)]).to_excel(writer, sheet_name="Configuration", index=False)
+                report.drop(columns=["retry_count","retry_history"], errors="ignore").to_excel(writer, sheet_name="Evaluation", index=False)
+                pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
                 for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
                     items = []
                     for row in records:
