@@ -24,7 +24,12 @@ class RetryHTTPError(ValueError):
         self.retry_after = retry_after
         super().__init__(f"HTTP {status}" + (": Gateway timed out waiting for AI server" if status == 524 else ""))
 
+class AIResponseError(ValueError):
+    pass
+
 def retry_kind(exc):
+    if isinstance(exc, AIResponseError):
+        return "AI Response Error"
     code = getattr(exc,"status",None)
     if code is not None:
         return "Gateway Timeout" if code in (504,524) else "Rate Limit" if code == 429 else "Authentication Error" if code in (401,403) else "API Error"
@@ -65,7 +70,7 @@ def retry_delay(exc, attempt, policy, repairs=0):
     elif code is not None:
         if code not in (429,500,502,503,504,524):
             return None
-    elif kind not in ("Timeout","Connection Error","Interrupted Stream","Streaming Error"):
+    elif kind not in ("Timeout","Connection Error","Interrupted Stream","Streaming Error","AI Response Error"):
         return None
     base = max(policy["delay"],10 if code == 524 else 0)
     wait = base * (2**attempt if policy["backoff"] else 1)
@@ -105,7 +110,7 @@ def read_stream(response):
         event = json.loads(payload)
         kind = event.get("event")
         if kind == "error":
-            raise ValueError("Streaming API returned an error event")
+            raise AIResponseError(str(event.get("message") or event.get("error") or "Streaming API returned an error event")[:1000])
         for field in ("service_name", "model_name", "model", "conversation_id", "message_id", "citations", "usage_metadata"):
             if field in event:
                 metadata[field] = event[field]
@@ -131,12 +136,18 @@ def clean_status_text(answer):
     )
 
 def response_failure(answer):
-    text = answer.strip().lstrip("*# ").strip()
+    text = clean_status_text(answer).strip().lstrip("*# ").strip()
     if not text:
         return "Empty AI response"
-    if re.match(r"^(?:ขออภัย\s*[,،:]?\s*)?(?:ระบบ\s*)?เกิดข้อผิดพลาด(?:บางประการ)?\s*ในการประมวลผล", text) or re.match(r"^(?:sorry[, ]+)?(?:an error occurred while processing your request|internal server error)\b", text, re.I):
-        return text[:1000]
+    text = re.sub(r"^(?:ขออภัย|ขอโทษ)(?:นะ)?(?:ครับ|ค่ะ|คะ)?[\s,.:*#]*", "", text)
+    if re.match(r"^(?:ระบบ\s*)?เกิดข้อผิดพลาด(?:บางประการ)?\s*ในการประมวลผล", text) or re.match(r"^(?:sorry[,.: ]+)?(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
+        return answer.strip()[:1000]
     return ""
+
+def check_api_error(data):
+    if isinstance(data, dict) and (data.get("error") or data.get("event") == "error" or data.get("status") in ("error", "failed")):
+        detail = data.get("error") or data.get("message") or data.get("detail") or "API returned an error status"
+        raise AIResponseError(str(detail)[:1000])
 
 def review_reason(answer):
     text = answer.strip().lstrip("*# ").strip()
@@ -281,9 +292,13 @@ class Job:
                                 data = read_stream(response)
                             else:
                                 data = response.json()
+                        check_api_error(data)
                         answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                         if not isinstance(answer, str):
                             raise ValueError("Response content is not text")
+                        failure = response_failure(answer)
+                        if failure:
+                            raise AIResponseError(failure)
                         break
                     except Exception as exc:
                         kind = retry_kind(exc)
@@ -341,7 +356,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V1.8.5")
+st.caption("Batch question testing · Local workspace · V1.8.6")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
