@@ -136,11 +136,11 @@ def clean_status_text(answer):
     )
 
 def response_failure(answer):
-    text = clean_status_text(answer).strip().lstrip("*# ").strip()
+    text = clean_status_text(answer).strip()
     if not text:
         return "Empty AI response"
-    text = re.sub(r"^(?:ขออภัย|ขอโทษ)(?:นะ)?(?:ครับ|ค่ะ|คะ)?[\s,.:*#]*", "", text)
-    if re.match(r"^(?:ระบบ\s*)?เกิดข้อผิดพลาด(?:บางประการ)?\s*ในการประมวลผล", text) or re.match(r"^(?:sorry[,.: ]+)?(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
+    # Detect actual error wording independently of apology or position.
+    if "เกิดข้อผิดพลาด" in text or re.search(r"\b(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
         return answer.strip()[:1000]
     return ""
 
@@ -356,7 +356,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V1.8.6")
+st.caption("Batch question testing · Local workspace · V1.8.7")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
