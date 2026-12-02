@@ -1,4 +1,5 @@
 import io
+from email.utils import parsedate_to_datetime
 import base64
 from PIL import Image
 import json
@@ -16,6 +17,77 @@ from openpyxl.utils import get_column_letter
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
+
+class RetryHTTPError(ValueError):
+    def __init__(self, status, retry_after=None):
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__(f"HTTP {status}" + (": Gateway timed out waiting for AI server" if status == 524 else ""))
+
+def retry_kind(exc):
+    code = getattr(exc,"status",None)
+    if code is not None:
+        return "Gateway Timeout" if code in (504,524) else "Rate Limit" if code == 429 else "Authentication Error" if code in (401,403) else "API Error"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "Timeout"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Connection Error"
+    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+        return "Interrupted Stream"
+    if isinstance(exc, json.JSONDecodeError):
+        return "JSON Error"
+    msg = str(exc).lower()
+    if "counts" in msg:
+        return "Count Mismatch"
+    if any(x in msg for x in ("key point","gt match","ai match","gt id","ai id","classification")):
+        return "Key Point Error"
+    if "stream" in msg or "finish_reason" in msg:
+        return "Streaming Error"
+    if isinstance(exc,(ValueError,KeyError,TypeError,IndexError)):
+        return "Schema Error"
+    return type(exc).__name__
+
+def safe_error(exc, key):
+    detail = str(exc)
+    if key:
+        detail = detail.replace(key,"[REDACTED]")
+    return type(exc).__name__ + ": " + detail[:500]
+
+def retry_delay(exc, attempt, policy, repairs=0):
+    if attempt >= policy["max_retries"]:
+        return None
+    code = getattr(exc,"status",None)
+    kind = retry_kind(exc)
+    repair = code is None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error")
+    if repair:
+        if not policy["repair"] or repairs >= 1:
+            return None
+    elif code is not None:
+        if code not in (429,500,502,503,504,524):
+            return None
+    elif kind not in ("Timeout","Connection Error","Interrupted Stream","Streaming Error"):
+        return None
+    base = max(policy["delay"],10 if code == 524 else 0)
+    wait = base * (2**attempt if policy["backoff"] else 1)
+    header = getattr(exc,"retry_after",None)
+    if header:
+        try:
+            seconds = float(header)
+        except (ValueError,TypeError):
+            try:
+                seconds = parsedate_to_datetime(header).timestamp()-time.time()
+            except (ValueError,TypeError,OverflowError):
+                seconds = 0
+        wait = max(wait,seconds)
+    return max(0,wait)
+
+def retry_config(prefix, disabled=False):
+    enabled = st.checkbox("Enable automatic retry",True,key=prefix+"_enabled",disabled=disabled)
+    count = st.number_input("Maximum retries",0,5,2,key=prefix+"_count",disabled=disabled or not enabled)
+    delay = st.number_input("Initial retry delay (seconds)",1,60,5,key=prefix+"_delay",disabled=disabled or not enabled)
+    backoff = st.checkbox("Exponential backoff",True,key=prefix+"_backoff",disabled=disabled or not enabled)
+    repair = st.checkbox("Retry JSON / schema errors",True,key=prefix+"_repair",disabled=disabled or not enabled)
+    return dict(max_retries=int(count) if enabled else 0,delay=int(delay),backoff=backoff,repair=repair)
 
 def read_stream(response):
     """Experimental SSE adapter; require an explicit completion event."""
@@ -109,13 +181,13 @@ def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = list(source_columns or ["question"]) + ["answer", "references"]
+    cols = list(source_columns or ["question"]) + ["answer", "references", "testing_status", "error_type", "error_detail", "retry_count", "retry_history"]
     ws.append(cols)
     by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        values = list(original) + [row.get("answer", ""), row.get("references", "")]
+        values = list(original) + [row.get("answer", ""), row.get("references", ""), row.get("status",""), row.get("error_type",""), row.get("error",""), row.get("retry_count",0), json.dumps(row.get("retry_history",[]),ensure_ascii=False)]
         for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
@@ -135,7 +207,7 @@ def export(rows, source_columns=None, source_rows=None):
             cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
     for j in range(1, len(cols)+1):
-        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-1 else 65 if j == len(cols) else 30
+        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-6 else 65 if j in (len(cols)-5,len(cols)-2,len(cols)) else 30
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
@@ -170,9 +242,11 @@ class Job:
         tmp.write_bytes(export(self.snapshot(), self.source_columns, self.source_rows))
         tmp.replace(self.path)
 
-    def run(self, url, key, model, timeout, delay, mode, identity, streaming):
+    def run(self, url, key, model, timeout, delay, mode, identity, streaming, policy=None):
         self.failure = ""
         self.run_errors = 0
+        self.consecutive_failures.clear()
+        policy = policy or dict(max_retries=2,delay=5,backoff=True,repair=True)
         for question_number, row in enumerate(self.rows, 1):
             if self.stop.is_set():
                 break
@@ -180,10 +254,13 @@ class Job:
                 continue
             start = time.monotonic()
             with self.lock:
-                row["status"] = "Running"
+                row.update(status="Running",error="",error_type="",retry_count=0,retry_history=[])
                 self.request_started = start
                 self.request_phase = "Waiting for AI response…"
             http_status = None
+            history = []
+            repairs = 0
+            attempt = 0
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
                 if mode == "Softnix Default API":
@@ -191,7 +268,7 @@ class Job:
                 else:
                     payload = dict(model=model, messages=[{"role": "user", "content": row["question"]}], stream=False)
                 attempt_stream = streaming
-                for attempt in range(2):
+                for attempt in range(policy["max_retries"]+1):
                     try:
                         http_status = None
                         if mode == "Softnix Default API":
@@ -199,42 +276,44 @@ class Job:
                         with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=attempt_stream) as response:
                             http_status = response.status_code
                             if http_status != 200:
-                                if http_status == 524:
-                                    raise ValueError("HTTP 524: Gateway timed out waiting for the AI server.")
-                                detail = response.text[:2000]
-                                if key:
-                                    detail = detail.replace(key, "[REDACTED]")
-                                raise ValueError(f"HTTP {http_status}: {detail}")
+                                raise RetryHTTPError(http_status,response.headers.get("Retry-After"))
                             if attempt_stream and "text/event-stream" in response.headers.get("Content-Type", "").lower():
                                 data = read_stream(response)
                             else:
                                 data = response.json()
+                        answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
+                        if not isinstance(answer, str):
+                            raise ValueError("Response content is not text")
                         break
-                    except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-                        if attempt or self.stop.is_set():
+                    except Exception as exc:
+                        kind = retry_kind(exc)
+                        detail = safe_error(exc,key)
+                        wait = retry_delay(exc,attempt,policy,repairs)
+                        if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
+                            repairs += 1
+                        history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait))
+                        with self.lock:
+                            row.update(error=detail,error_type=kind,retry_count=attempt,retry_history=list(history))
+                            self.request_phase = f"{kind}: {detail}"
+                        if wait is None or self.stop.is_set():
                             raise
                         with self.lock:
-                            self.request_phase = "Connection interrupted. Retrying in 5 seconds using Blocking mode."
-                        if self.stop.wait(5):
+                            self.request_phase = f"Retry {attempt+1}/{policy['max_retries']} in {wait:.0f}s — {kind}: {detail}"
+                        if self.stop.wait(wait):
                             raise
-                        attempt_stream = False
                         with self.lock:
-                            self.request_phase = "Retrying request (Blocking mode)…"
-                answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
-                if not isinstance(answer, str):
-                    raise ValueError("Response content is not text")
+                            self.request_phase = f"Retrying {attempt+1}/{policy['max_retries']} — {kind}: {detail}"
                 clean_answer, references = split_answer(clean_status_text(answer))
                 failure_reason = response_failure(clean_answer)
                 review = review_reason(clean_answer) if not failure_reason else ""
                 usage = data.get("usage_metadata") or data.get("usage") or {}
                 update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Fail" if failure_reason else "Review" if review else "Success", error=failure_reason or review, service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
-                detail = str(exc) if isinstance(exc, (ValueError, requests.exceptions.RequestException)) else ""
-                if key:
-                    detail = detail.replace(key, "[REDACTED]")
-                update = dict(status="Error", error=type(exc).__name__ + (": " + detail[:1000] if detail else ""))
+                update = dict(status="Error", error=safe_error(exc,key), error_type=retry_kind(exc))
             with self.lock:
-                row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2))
+                row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2), retry_count=attempt, retry_history=list(history))
+                if update["status"] != "Error":
+                    row["error_type"] = "AI Response Failure" if update["status"] == "Fail" else ""
                 self.request_started = None
             try:
                 self.save()
@@ -262,7 +341,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace")
+st.caption("Batch question testing · Local workspace · V1.8.4")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -277,6 +356,8 @@ with st.sidebar:
     streaming = st.checkbox("Experimental streaming (Softnix)", value=False, disabled=active) if default else False
     timeout = st.number_input("Request timeout (seconds)", 5, 600, 300, disabled=active)
     delay = st.number_input("Delay between requests (seconds)", 0.0, 60.0, 1.0, disabled=active)
+    st.subheader("Retry settings")
+    gen_policy = retry_config("gen_retry",active)
     st.caption("Each question starts a new conversation. Credentials are not saved to disk.")
 
 uploaded = st.file_uploader("Upload question workbook", type=["xlsx"], disabled=active)
@@ -304,7 +385,7 @@ def launch(job):
     job.run_started = time.monotonic()
     def worker():
         try:
-            job.run(url, key, model, timeout, delay, mode, identity, streaming)
+            job.run(url, key, model, timeout, delay, mode, identity, streaming, gen_policy)
         finally:
             with job.lock:
                 job.total_elapsed += time.monotonic() - job.run_started
@@ -393,6 +474,9 @@ def dashboard():
             st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
             st.write(running[1]["question"])
             st.caption(request_phase + " Timer updates every second.")
+            if running[1].get("retry_history"):
+                st.warning(request_phase)
+                st.dataframe(pd.DataFrame(running[1]["retry_history"]),hide_index=True)
     elif job.thread and job.thread.is_alive():
         st.info("🔄 Working — saving results or preparing the next question…")
     elif job.failure:
@@ -425,7 +509,7 @@ def dashboard():
     if review_rows:
         st.warning("Questions requiring review: " + ", ".join(str(r["Question no."]) for r in review_rows))
         st.dataframe(pd.DataFrame(review_rows), hide_index=True, use_container_width=True)
-    view = pd.DataFrame(rows)[["status", "question", "answer", "references"]]
+    view = pd.DataFrame([{**r,"error_type":r.get("error_type",""),"retry_count":r.get("retry_count",0)} for r in rows])[["status", "error_type", "error", "retry_count", "question", "answer", "references"]]
     st.dataframe(view.style.map(lambda v: {"Success": "color: #16803c", "Review": "color: #d97706", "Fail": "color: #a16207", "Error": "color: #dc2626"}.get(v, ""), subset=["status"]), use_container_width=True, hide_index=True, column_config={"status": st.column_config.TextColumn("Status", width="small", pinned=True)})
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
     selected = st.selectbox("Inspect question", range(len(rows)), format_func=labels.__getitem__)
@@ -434,6 +518,9 @@ def dashboard():
         st.write(rows[selected].get("answer", ""))
         if rows[selected].get("error"):
             st.error(rows[selected]["error"])
+        if rows[selected].get("retry_history"):
+            st.markdown("**Retry history**")
+            st.dataframe(pd.DataFrame(rows[selected]["retry_history"]),hide_index=True)
         st.markdown("**References**")
         st.text(rows[selected].get("references") or "No explicit reference section found")
         st.markdown("**Source documents (API)**")
