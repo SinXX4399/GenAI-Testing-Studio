@@ -272,6 +272,9 @@ class Job:
             history = []
             repairs = 0
             attempt = 0
+            last_answer = ""
+            last_raw_answer = ""
+            last_references = ""
             try:
                 headers = {"Authorization": "Bearer " + key} if key else {}
                 if mode == "Softnix Default API":
@@ -296,6 +299,9 @@ class Job:
                         answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                         if not isinstance(answer, str):
                             raise ValueError("Response content is not text")
+                        if answer.strip():
+                            last_raw_answer = answer
+                            last_answer, last_references = split_answer(clean_status_text(answer))
                         failure = response_failure(answer)
                         if failure:
                             raise AIResponseError(failure)
@@ -324,7 +330,7 @@ class Job:
                 usage = data.get("usage_metadata") or data.get("usage") or {}
                 update = dict(answer=clean_answer, raw_answer=answer, references=references, source_documents=format_references(data.get("citations", [])), status="Fail" if failure_reason else "Review" if review else "Success", error=failure_reason or review, service_name=data.get("service_name", ""), model_name=data.get("model_name", data.get("model", "")), citations=json.dumps(data.get("citations", []), ensure_ascii=False), conversation_id=data.get("conversation_id", ""), message_id=data.get("message_id", ""), input_tokens=usage.get("input_tokens", usage.get("prompt_tokens")), output_tokens=usage.get("output_tokens", usage.get("completion_tokens")), total_tokens=usage.get("total_tokens"))
             except Exception as exc:
-                update = dict(status="Error", error=safe_error(exc,key), error_type=retry_kind(exc))
+                update = dict(status="Error", error=safe_error(exc,key), error_type=retry_kind(exc), answer=last_answer, raw_answer=last_raw_answer, references=last_references, source_documents="")
             with self.lock:
                 row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2), retry_count=attempt, retry_history=list(history))
                 if update["status"] != "Error":
@@ -356,7 +362,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V1.8.7")
+st.caption("Batch question testing · Local workspace · V1.8.8")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
