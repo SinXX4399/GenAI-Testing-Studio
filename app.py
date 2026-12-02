@@ -181,13 +181,13 @@ def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = list(source_columns or ["question"]) + ["answer", "references", "testing_status", "error_type", "error_detail", "retry_count", "retry_history"]
+    cols = list(source_columns or ["question"]) + ["answer", "references"]
     ws.append(cols)
     by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        values = list(original) + [row.get("answer", ""), row.get("references", ""), row.get("status",""), row.get("error_type",""), row.get("error",""), row.get("retry_count",0), json.dumps(row.get("retry_history",[]),ensure_ascii=False)]
+        values = list(original) + [row.get("answer", ""), row.get("references", "")]
         for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
@@ -207,7 +207,7 @@ def export(rows, source_columns=None, source_rows=None):
             cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
     for j in range(1, len(cols)+1):
-        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-6 else 65 if j in (len(cols)-5,len(cols)-2,len(cols)) else 30
+        ws.column_dimensions[get_column_letter(j)].width = 100 if j == len(cols)-1 else 65 if j == len(cols) else 30
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
@@ -341,7 +341,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V1.8.4")
+st.caption("Batch question testing · Local workspace · V1.8.5")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
