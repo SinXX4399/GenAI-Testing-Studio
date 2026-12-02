@@ -25,7 +25,12 @@ class RetryHTTPError(ValueError):
         self.retry_after = retry_after
         super().__init__(f"HTTP {status}" + (": Gateway timed out waiting for AI server" if status == 524 else ""))
 
+class AIResponseError(ValueError):
+    pass
+
 def retry_kind(exc):
+    if isinstance(exc, AIResponseError):
+        return "AI Response Error"
     code = getattr(exc,"status",None)
     if code is not None:
         return "Gateway Timeout" if code in (504,524) else "Rate Limit" if code == 429 else "Authentication Error" if code in (401,403) else "API Error"
@@ -66,7 +71,7 @@ def retry_delay(exc, attempt, policy, repairs=0):
     elif code is not None:
         if code not in (429,500,502,503,504,524):
             return None
-    elif kind not in ("Timeout","Connection Error","Interrupted Stream","Streaming Error"):
+    elif kind not in ("Timeout","Connection Error","Interrupted Stream","Streaming Error","AI Response Error"):
         return None
     base = max(policy["delay"],10 if code == 524 else 0)
     wait = base * (2**attempt if policy["backoff"] else 1)
@@ -108,7 +113,7 @@ def read_stream(response, on_progress=None):
         event = json.loads(payload)
         kind = event.get("event")
         if kind == "error":
-            raise ValueError("Streaming API returned an error event")
+            raise AIResponseError(str(event.get("message") or event.get("error") or "Streaming API returned an error event")[:1000])
         for field in ("service_name", "model_name", "model", "conversation_id", "message_id", "citations", "usage_metadata"):
             if field in event:
                 metadata[field] = event[field]
@@ -152,7 +157,7 @@ def read_openai_stream(response, on_progress=None):
             break
         event = json.loads(payload)
         if event.get("error"):
-            raise ValueError("OpenAI streaming API returned an error event")
+            raise AIResponseError(str(event["error"])[:1000])
         model = event.get("model") or model
         usage = event.get("usage") or usage
         if on_progress:
@@ -212,12 +217,18 @@ def clean_status_text(answer):
     )
 
 def response_failure(answer):
-    text = answer.strip().lstrip("*# ").strip()
+    text = clean_status_text(answer).strip().lstrip("*# ").strip()
     if not text:
         return "Empty AI response"
-    if re.match(r"^(?:ขออภัย\s*[,،:]?\s*)?(?:ระบบ\s*)?เกิดข้อผิดพลาด(?:บางประการ)?\s*ในการประมวลผล", text) or re.match(r"^(?:sorry[, ]+)?(?:an error occurred while processing your request|internal server error)\b", text, re.I):
-        return text[:1000]
+    text = re.sub(r"^(?:ขออภัย|ขอโทษ)(?:นะ)?(?:ครับ|ค่ะ|คะ)?[\s,.:*#]*", "", text)
+    if re.match(r"^(?:ระบบ\s*)?เกิดข้อผิดพลาด(?:บางประการ)?\s*ในการประมวลผล", text) or re.match(r"^(?:sorry[,.: ]+)?(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
+        return answer.strip()[:1000]
     return ""
+
+def check_api_error(data):
+    if isinstance(data, dict) and (data.get("error") or data.get("event") == "error" or data.get("status") in ("error", "failed")):
+        detail = data.get("error") or data.get("message") or data.get("detail") or "API returned an error status"
+        raise AIResponseError(str(detail)[:1000])
 
 def review_reason(answer):
     text = answer.strip().lstrip("*# ").strip()
@@ -364,9 +375,13 @@ class Job:
                                 data = read_stream(response) if mode == "Softnix Default API" else read_openai_stream(response)
                             else:
                                 data = response.json()
+                        check_api_error(data)
                         answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                         if not isinstance(answer, str):
                             raise ValueError("Response content is not text")
+                        failure = response_failure(answer)
+                        if failure:
+                            raise AIResponseError(failure)
                         break
                     except Exception as exc:
                         kind = retry_kind(exc)
@@ -424,7 +439,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.1.7")
+st.caption("Batch question testing · Local workspace · V2.1.8")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -698,12 +713,16 @@ INPUT:
             data = read_openai_stream(response,on_progress) if is_openai else read_stream(response, on_progress=on_progress)
         else:
             data = response.json()
+        check_api_error(data)
         answer = data["choices"][0]["message"]["content"] if is_openai else data["answer"]
         if not isinstance(answer,str):
             raise ValueError("Evaluator response content is not text")
         if on_progress:
             on_progress("Validating JSON", len(answer))
         raw = clean_status_text(answer).strip()
+        failure = response_failure(raw)
+        if failure:
+            raise AIResponseError(failure)
     raw = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", raw, flags=re.I)
     result = json.loads(raw)
     if engine == "Hybrid NLG":
@@ -727,7 +746,7 @@ INPUT:
     return result
 
 def evaluation_error_type(exc):
-    if isinstance(exc, RetryHTTPError):
+    if isinstance(exc, (RetryHTTPError, AIResponseError)):
         return retry_kind(exc)
     if isinstance(exc, requests.exceptions.Timeout):
         return "Timeout"
@@ -871,7 +890,7 @@ class EvaluationWorker:
 
 @st.fragment(run_every=2)
 def evaluation_workspace():
-    st.header("AI Evaluation Studio · V2.1.7")
+    st.header("AI Evaluation Studio · V2.1.8")
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
         with existing_worker.lock:
@@ -926,7 +945,7 @@ def evaluation_workspace():
             ref = st.selectbox("Expected reference column", [None]+list(range(len(columns))), format_func=lambda i: "None" if i is None else columns[i], key="ev_ref")
             for i,row in enumerate(current.snapshot(),1):
                 original = current.source_rows[row["source_index"]]
-                records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row["references"] or row.get("source_documents",""), generation_status=row["status"]))
+                records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row["references"] or row.get("source_documents",""), generation_status="Error" if row["status"] in ("Success", "Review", "Fail") and response_failure(row["answer"]) else row["status"]))
         else:
             file = st.file_uploader("Upload evaluated answers workbook", type=["xlsx"], key="ev_file")
             if not file:
@@ -954,7 +973,7 @@ def evaluation_workspace():
                 if no_col is not None and str(row[no_col]).strip():
                     i = str(row[no_col])
                 answer = str(row[g])
-                records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
+                records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Error" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
     worker = st.session_state.get("evaluation_worker")
     if worker is None:
         worker = EvaluationWorker()
