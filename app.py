@@ -308,11 +308,51 @@ def format_references(citations):
                 names.append(name)
     return "\n".join(names)
 
+RESULT_ALIASES = {
+    "answer": ("answer","ai answer","generated answer","คำตอบ ai"),
+    "references": ("references","reference","ai references","generated reference","อ้างอิง"),
+    "status": ("status","testing status","generation status","สถานะ"),
+    "reason": ("reason","error detail","error reason","เหตุผล"),
+}
+
+def column_key(value):
+    return re.sub(r"[_\s-]+"," ",str(value).strip().casefold())
+
+def find_column(columns, aliases):
+    keys = [column_key(c) for c in columns]
+    return next((keys.index(column_key(a)) for a in aliases if column_key(a) in keys),None)
+
+def cell_text(value):
+    return "" if value is None or pd.isna(value) else str(value)
+
+def imported_testing_row(columns, original):
+    values = {}
+    for name,aliases in RESULT_ALIASES.items():
+        idx = find_column(columns,aliases)
+        values[name] = cell_text(original[idx]) if idx is not None else ""
+    answer = values["answer"]
+    status = values["status"].strip().casefold()
+    known = {"success":"Success","fail":"Fail","failed":"Fail","error":"Error","review":"Review","review required":"Review"}
+    if not answer.strip():
+        resolved = "Pending"
+    elif status in known:
+        resolved = known[status]
+    else:
+        resolved = "Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"
+    return dict(answer=answer,references=values["references"],status=resolved,error=values["reason"])
+
 def export(rows, source_columns=None, source_rows=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    cols = list(source_columns or ["question"]) + ["answer", "references", "status", "reason"]
+    cols = list(source_columns or ["question"])
+    positions = {}
+    for name,aliases in RESULT_ALIASES.items():
+        idx = find_column(cols,aliases)
+        if idx is None:
+            idx = len(cols)
+            cols.append(name)
+        positions[name] = idx
     ws.append(cols)
     by_source = {r.get("source_index", i): r for i, r in enumerate(rows)}
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
@@ -323,7 +363,10 @@ def export(rows, source_columns=None, source_rows=None):
         error_type = row.get("error_type") or ""
         if row.get("status") in ("Error", "Fail") and error_type and error_type.casefold() not in reason.casefold():
             reason = f"{error_type}: {reason}" if reason else error_type
-        values = list(original) + [row.get("answer", ""), references, row.get("status", ""), reason]
+        values = list(original) + [""] * (len(cols)-len(original))
+        if row:
+            for name,value in dict(answer=row.get("answer",""),references=references,status=row.get("status",""),reason=reason).items():
+                values[positions[name]] = value
         for j, value in enumerate(values, 1):
             cell = ws.cell(i, j)
             if isinstance(value, str):
@@ -340,24 +383,28 @@ def export(rows, source_columns=None, source_rows=None):
             elif row.get("status") == "Error":
                 cell.fill = PatternFill("solid", fgColor="FFC7CE")
                 cell.font = Font(color="9C0006")
-            if j == len(cols)-1 and row.get("status") in ("Success", "Fail", "Review", "Error"):
+            if j == positions["status"]+1 and row.get("status") in ("Success", "Fail", "Review", "Error"):
                 fill, font = {"Success": ("C6EFCE", "006100"), "Fail": ("FFC7CE", "9C0006"), "Review": ("FFF2CC", "9C6500"), "Error": ("FFC7CE", "9C0006")}[row["status"]]
                 cell.fill = PatternFill("solid", fgColor=fill)
                 cell.font = Font(color=font, bold=True)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "A2"
     for j in range(1, len(cols)+1):
-        ws.column_dimensions[get_column_letter(j)].width = {len(cols)-3: 100, len(cols)-2: 65, len(cols)-1: 16, len(cols): 65}.get(j, 30)
+        ws.column_dimensions[get_column_letter(j)].width = {positions["answer"]+1:100,positions["references"]+1:65,positions["status"]+1:16,positions["reason"]+1:65}.get(j,30)
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 class Job:
-    def __init__(self, questions, source_columns, source_rows, source_indices):
+    def __init__(self, questions, source_columns, source_rows, source_indices, resume=False, retry_statuses=()):
         self.rows = [dict(question=q, answer="", references="", source_documents="", raw_answer="", seconds=0, status="Pending", error="") for q in questions]
         for row, idx in zip(self.rows, source_indices):
             row["source_index"] = idx
+            if resume:
+                row.update(imported_testing_row(source_columns,source_rows[idx]))
+                if row["status"] in retry_statuses:
+                    row["status"] = "Pending"
         self.source_columns = source_columns
         self.source_rows = source_rows
         self.total_elapsed = 0.0
@@ -493,7 +540,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.1.10")
+st.caption("Batch question testing · Local workspace · V2.2.0")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -517,6 +564,8 @@ with st.sidebar:
 
 uploaded = st.file_uploader("Upload question workbook", type=["xlsx"], disabled=active)
 questions = []
+resume_testing = False
+resume_retry_statuses = []
 source_columns, source_rows, source_indices = [], [], []
 if uploaded:
     try:
@@ -529,6 +578,13 @@ if uploaded:
             source_rows = df.astype(object).where(pd.notna(df), None).values.tolist()
             source_indices = [i for i, q in enumerate(df[column]) if pd.notna(q) and str(q).strip()]
             questions = [str(df[column].iloc[i]).strip() for i in source_indices]
+            has_answers = find_column(source_columns,RESULT_ALIASES["answer"]) is not None
+            resume_testing = st.radio("Testing run mode",["Resume from Excel","Start new test"],index=0 if has_answers else 1,horizontal=True,disabled=active) == "Resume from Excel"
+            if resume_testing:
+                resume_retry_statuses = st.multiselect("Also retry existing rows",["Error","Fail","Review"],disabled=active)
+                imported = [imported_testing_row(source_columns,source_rows[i]) for i in source_indices]
+                remaining = sum(x["status"] == "Pending" or x["status"] in resume_retry_statuses for x in imported)
+                st.info(f"{len(imported)-remaining} existing results preserved · {remaining} questions to run")
             st.caption(f"{len(questions)} questions loaded")
             st.dataframe(df.head(5), use_container_width=True)
     except Exception as exc:
@@ -550,8 +606,8 @@ def launch(job):
 
 ready = url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")) and bool(key.strip()) and bool((identity if default else model).strip())
 a,b,c,d,e,f,g = st.columns(7)
-if a.button("Start new test", disabled=active or not questions or not ready, type="primary"):
-    job = Job(questions, source_columns, source_rows, source_indices)
+if a.button("Resume from Excel" if resume_testing else "Start new test", disabled=active or not questions or not ready, type="primary"):
+    job = Job(questions, source_columns, source_rows, source_indices,resume_testing,resume_retry_statuses)
     job.save()
     st.session_state.job = job
     launch(job)
@@ -983,7 +1039,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.1.12</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.0</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1037,6 +1093,9 @@ def evaluation_workspace():
                 mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
         source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source", horizontal=True)
         records = []
+        imported_evaluations = {}
+        original_eval_frame = None
+        original_eval_sheets = {}
         if source == "Current testing results":
             current = st.session_state.get("job")
             if not current:
@@ -1063,26 +1122,50 @@ def evaluation_workspace():
             if not len(frame.columns):
                 return
             cols = list(frame.columns)
-            q = st.selectbox("Question column", cols, key="ev_q")
-            e = st.selectbox("Expected answer column", cols, key="ev_e")
-            g = st.selectbox("Generated answer column", cols, key="ev_g")
-            er = st.selectbox("Expected reference column", [None]+cols, key="ev_er")
-            gr = st.selectbox("Generated reference column", [None]+cols, key="ev_gr")
+            def default_col(aliases, fallback=0):
+                idx = find_column(cols,aliases)
+                return idx if idx is not None else fallback
+            q = st.selectbox("Question column", cols, index=default_col(("question","คำถาม")), key="ev_q")
+            e = st.selectbox("Expected answer column", cols, index=default_col(("expected answer","ground truth","เฉลย"),min(1,len(cols)-1)), key="ev_e")
+            g = st.selectbox("Generated answer column", cols, index=default_col(("generated answer","ai answer","answer"),min(2,len(cols)-1)), key="ev_g")
+            er = st.selectbox("Expected reference column", [None]+cols, index=default_col(("expected reference",),-1)+1, key="ev_er")
+            gr = st.selectbox("Generated reference column", [None]+cols, index=default_col(("generated reference","references","reference"),-1)+1, key="ev_gr")
+            resume_eval = st.radio("Evaluation run mode",["Resume from Excel","Evaluate all"],horizontal=True,key="ev_resume_mode") == "Resume from Excel"
+            retry_eval_errors = st.checkbox("Retry imported evaluation errors",False,key="ev_retry_imported")
+            original_eval_frame = frame.copy()
+            if resume_eval:
+                for sheet_name in book.sheet_names:
+                    if sheet_name != sheet:
+                        original_eval_sheets[sheet_name] = book.parse(sheet_name).fillna("")
             if len({q,e,g}) != 3:
                 st.warning("Select three distinct question and answer columns.")
                 return
             no_col = next((c for c in cols if str(c).strip().lower() in ("no","no.","number","ลำดับ","ข้อ","ข้อที่")), None)
-            for i,(_,row) in enumerate(frame.iterrows(),1):
+            for source_pos,(_,row) in enumerate(frame.iterrows()):
+                i = source_pos+1
+                if not str(row[q]).strip():
+                    continue
                 if no_col is not None and str(row[no_col]).strip():
                     i = str(row[no_col])
                 answer = str(row[g])
                 records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Error" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
+                if resume_eval:
+                    def imported_value(*aliases):
+                        idx = find_column(cols,aliases)
+                        return row.iloc[idx] if idx is not None else ""
+                    saved_score = pd.to_numeric(imported_value("evaluation score"),errors="coerce")
+                    saved_status = str(imported_value("evaluation status","evaluation result","display result")).strip().casefold()
+                    is_error = saved_status in ("error","evaluation error")
+                    if (pd.notna(saved_score) and not is_error) or (is_error and not retry_eval_errors):
+                        imported_evaluations[len(records)-1] = (source_pos, is_error)
+            st.info(f"{len(imported_evaluations)} existing evaluations preserved · {len(records)-len(imported_evaluations)} rows not yet evaluated")
     worker = st.session_state.get("evaluation_worker")
     if worker is None:
         worker = EvaluationWorker()
         st.session_state["evaluation_worker"] = worker
     def fingerprint(row):
         return json.dumps([engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row], sort_keys=True, ensure_ascii=False)
+    imported_by_token = {fingerprint(records[idx]): (pos,is_error) for idx,(pos,is_error) in imported_evaluations.items()}
     eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
     with worker.lock:
         cache = worker.cache.copy()
@@ -1095,20 +1178,20 @@ def evaluation_workspace():
         elapsed = worker.elapsed + (time.monotonic()-worker.run_started if worker.run_started is not None else 0)
     busy = bool(worker.thread and worker.thread.is_alive())
     ready = valid and bool(key.strip()) and endpoint.startswith("https://") and bool(eligible) and (not is_openai or bool(model))
-    pending = [r for r in eligible if fingerprint(r) not in cache or cache[fingerprint(r)].get("status") == "Running"]
-    errors = [r for r in eligible if cache.get(fingerprint(r),{}).get("status") == "Evaluation Error"]
+    pending = [r for r in eligible if fingerprint(r) not in imported_by_token and (fingerprint(r) not in cache or cache[fingerprint(r)].get("status") == "Running")]
+    errors = [r for r in eligible if fingerprint(r) not in imported_by_token and cache.get(fingerprint(r),{}).get("status") == "Evaluation Error"]
     with overview_tab:
         c1,c2,c3,c4 = st.columns(4)
         start_clicked = c1.button("Start / resume evaluation", disabled=not ready or busy or not pending, key="ev_start")
         stop_clicked = c2.button("Stop after current", disabled=not busy, key="ev_stop")
         retry_clicked = c3.button("Retry evaluation errors", disabled=not ready or busy or not errors, key="ev_retry")
-        test_clicked = c4.button("Test one question", disabled=not ready or busy, key="ev_test")
+        test_clicked = c4.button("Test one question", disabled=not ready or busy or not pending, key="ev_test")
         if stop_clicked:
             worker.paused = True
             worker.stop.set()
         automatic = ready and not busy and not worker.paused and source == "Current testing results" and bool(pending) and (mode == "Automatic per answer" or (mode == "Automatic after batch" and not active and all(r["generation_status"] not in ("Pending","Running") for r in records)))
         if start_clicked or retry_clicked or test_clicked or automatic:
-            work = errors if retry_clicked else eligible[:1] if test_clicked else pending
+            work = errors if retry_clicked else pending[:1] if test_clicked else pending
             worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
             st.rerun(scope="app")
         st.subheader("Live Evaluation Dashboard")
@@ -1173,6 +1256,17 @@ def evaluation_workspace():
             if entry.get("retry_at") is not None:
                 remaining = max(0,int(entry["retry_at"]-time.monotonic()+0.999))
                 item["display_result"] += f" ({remaining}s)"
+    if original_eval_frame is not None:
+        for idx,(pos,is_error) in imported_evaluations.items():
+            item = output[idx]
+            original = original_eval_frame.iloc[pos]
+            for name in list(item):
+                col_idx = find_column(list(original_eval_frame.columns),(name,))
+                if col_idx is not None and name not in ("number","question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status"):
+                    value = original.iloc[col_idx]
+                    item[name] = pd.to_numeric(value,errors="coerce") if name in ("evaluation_score","precision","recall","f1_score",*names,"tp","partial","fp","fn","ref","neutral") else value
+            item["evaluation_status"] = "Evaluation Error" if is_error else "Evaluated"
+            item["display_result"] = "Error" if is_error else item["evaluation_result"] or "Evaluated"
     report = pd.DataFrame(output)
     if report.empty:
         return
@@ -1276,15 +1370,41 @@ def evaluation_workspace():
         if valid:
             buf = io.BytesIO()
             with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                report.drop(columns=["retry_count","retry_history"], errors="ignore").to_excel(writer, sheet_name="Evaluation", index=False)
+                if original_eval_frame is not None and resume_eval:
+                    merged = original_eval_frame.copy().astype(object)
+                    valid_positions = [i for i in range(len(merged)) if str(merged.iloc[i][q]).strip()]
+                    for name in report.columns:
+                        if name in ("question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status","number"):
+                            continue
+                        idx = find_column(list(merged.columns),(name,))
+                        if idx is None:
+                            merged[name] = ""
+                            idx = len(merged.columns)-1
+                        for row_idx,pos in enumerate(valid_positions):
+                            if row_idx not in imported_evaluations:
+                                merged.iat[pos,idx] = report.iloc[row_idx][name]
+                    merged.to_excel(writer,sheet_name="Evaluation",index=False)
+                else:
+                    report.to_excel(writer,sheet_name="Evaluation",index=False)
                 pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
                 for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
                     items = []
                     for row in records:
                         process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
                         items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
-                    pd.DataFrame(items).to_excel(writer, sheet_name=title, index=False)
-                pd.DataFrame([dict(number=row["number"], generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for row in records]).to_excel(writer, sheet_name="Evaluation Process", index=False)
+                    old_items = original_eval_sheets.get(title,pd.DataFrame())
+                    if not old_items.empty and "number" in old_items:
+                        preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
+                        old_items = old_items[old_items["number"].astype(str).isin(preserved)]
+                    else:
+                        old_items = pd.DataFrame()
+                    pd.concat([old_items,pd.DataFrame(items)],ignore_index=True).to_excel(writer, sheet_name=title, index=False)
+                process_rows = [dict(number=row["number"],generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for idx,row in enumerate(records) if idx not in imported_evaluations]
+                previous_process = original_eval_sheets.get("Evaluation Process",pd.DataFrame())
+                if not previous_process.empty and "number" in previous_process:
+                    preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
+                    previous_process = previous_process[previous_process["number"].astype(str).isin(preserved)]
+                pd.concat([previous_process,pd.DataFrame(process_rows)],ignore_index=True).to_excel(writer,sheet_name="Evaluation Process",index=False)
                 report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
                 pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
                 for sheet in writer.book.worksheets:
