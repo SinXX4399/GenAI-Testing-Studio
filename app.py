@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.1")
+st.caption("Batch question testing · Local workspace · V2.3.2")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -725,6 +725,7 @@ if active:
         else:
             st.markdown("## 🐈")
 
+@st.fragment(run_every=1)
 def dashboard():
     job = st.session_state.get("job")
     if not job:
@@ -737,14 +738,15 @@ def dashboard():
         streak = list(job.consecutive_failures)
         failure = job.failure
         total_elapsed = job.total_elapsed + (time.monotonic() - job.run_started if job.run_started is not None else 0)
-    if len(streak) >= 4:
-        with st.container(border=True):
-            st.markdown("## :red[🚨 CRITICAL ERROR — TESTING STOPPED]")
-            st.error("4 consecutive questions failed. Check the API before resuming.")
-            for number, detail in streak:
-                st.text(f"Question {number}: {detail}")
-    elif len(streak) == 3:
-        st.warning("3 consecutive unsuccessful questions (Fail or Error). One more will stop testing.")
+    with st.container():
+        if len(streak) >= 4:
+            st.error("CRITICAL ERROR — TESTING STOPPED: 4 consecutive questions failed. Check the API before resuming.\n\n" + "\n".join(f"Question {number}: {detail}" for number, detail in streak))
+        elif len(streak) == 3:
+            st.warning("3 consecutive unsuccessful questions (Fail or Error). One more will stop testing.")
+        elif failure:
+            st.error(failure)
+        else:
+            st.caption("Live testing report · updates every second")
     service = next((r["service_name"] for r in reversed(rows) if r.get("service_name")), job.service_label)
     st.markdown("**Active service:** " + service)
     finished = [r for r in rows if r["status"] in ("Success", "Review", "Fail", "Error")]
@@ -752,24 +754,23 @@ def dashboard():
     t1.metric("Total elapsed time", f"{int(total_elapsed)//3600:02d}:{int(total_elapsed)//60%60:02d}:{int(total_elapsed)%60:02d}")
     t2.metric("Average time / completed question", f"{sum(r['seconds'] for r in finished)/len(finished):.2f} s" if finished else "—")
     running = next(((i, r) for i, r in enumerate(rows, 1) if r["status"] == "Running"), None)
-    if running and request_started is not None:
-        elapsed = max(0, int(time.monotonic() - request_started))
-        with st.container(border=True):
-            st.markdown(f"**🔄 Processing question {running[0]} of {len(rows)}**")
-            st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}")
-            st.write(running[1]["question"])
-            st.caption(request_phase + " Timer updates every second.")
-            if running[1].get("retry_history"):
-                st.warning(request_phase)
-                st.dataframe(pd.DataFrame(running[1]["retry_history"]),hide_index=True)
-    elif job.thread and job.thread.is_alive():
-        st.info("🔄 Working — saving results or preparing the next question…")
-    elif job.failure:
-        st.caption("Testing stopped.")
-    elif all(r["status"] in ("Success", "Review", "Fail", "Error") for r in rows):
-        st.success("Testing finished. Results are ready to export.")
-    else:
-        st.caption("Testing paused. Resume pending questions to continue.")
+    elapsed = max(0, int(time.monotonic() - request_started)) if running and request_started is not None else 0
+    with st.container(border=True):
+        if running:
+            status_text = f"Processing question {running[0]} of {len(rows)}"
+        elif job.thread and job.thread.is_alive():
+            status_text = "Working — saving results or preparing the next question"
+        elif failure:
+            status_text = "Testing stopped"
+        elif all(r["status"] in ("Success", "Review", "Fail", "Error") for r in rows):
+            status_text = "Testing finished. Results are ready to export."
+        else:
+            status_text = "Testing paused. Resume pending questions to continue."
+        st.markdown("**"+status_text+"**")
+        st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}" if running else "—")
+        st.write(running[1]["question"] if running else "—")
+        st.caption(request_phase if running else status_text)
+        st.text("\n".join(str(x) for x in running[1].get("retry_history",[])) if running else "")
     ok = sum(r["status"]=="Success" for r in rows)
     errors = sum(r["status"]=="Error" for r in rows)
     fails = sum(r["status"]=="Fail" for r in rows)
@@ -778,22 +779,17 @@ def dashboard():
     cols = st.columns(6)
     for col, label, value in zip(cols, ["Total", "Success", "Review", "Failed", "Errors", "Remaining"], [len(rows), ok, reviews, fails, errors, len(rows)-done]):
         col.metric(label, value)
-    st.progress(done / len(rows))
-    if done:
-        rate1, rate2, rate3 = st.columns(3)
-        rate3.metric("Review rate", f"{reviews/done:.2%}")
-        rate1.metric("Success rate", f"{ok/done:.2%}")
-        rate2.metric("Failure rate (Fail + Error)", f"{(fails+errors)/done:.2%}")
-    if failure and len(streak) < 4:
-        st.error(failure)
+    st.progress(done / len(rows) if rows else 0.0)
+    rate1, rate2, rate3 = st.columns(3)
+    rate1.metric("Success rate", f"{ok/done:.2%}" if done else "—")
+    rate2.metric("Failure rate (Fail + Error)", f"{(fails+errors)/done:.2%}" if done else "—")
+    rate3.metric("Review rate", f"{reviews/done:.2%}" if done else "—")
     failed = [{"Question no.": i, "Excel row": r["source_index"] + 2, "Question": r["question"], "Status": r["status"], "Error": r["error"], "Seconds": r["seconds"]} for i, r in enumerate(rows, 1) if r["status"] in ("Fail", "Error")]
-    if failed:
-        st.error("Failed questions: " + ", ".join(str(r["Question no."]) for r in failed))
-        st.dataframe(pd.DataFrame(failed), hide_index=True, use_container_width=True)
+    with st.expander(f"Failed questions ({len(failed)})", expanded=False):
+        st.dataframe(pd.DataFrame(failed,columns=["Question no.","Excel row","Question","Status","Error","Seconds"]), hide_index=True, use_container_width=True)
     review_rows = [{"Question no.": i, "Excel row": r["source_index"] + 2, "Question": r["question"], "Reason": r["error"]} for i,r in enumerate(rows,1) if r["status"] == "Review"]
-    if review_rows:
-        st.warning("Questions requiring review: " + ", ".join(str(r["Question no."]) for r in review_rows))
-        st.dataframe(pd.DataFrame(review_rows), hide_index=True, use_container_width=True)
+    with st.expander(f"Questions requiring review ({len(review_rows)})", expanded=False):
+        st.dataframe(pd.DataFrame(review_rows,columns=["Question no.","Excel row","Question","Reason"]), hide_index=True, use_container_width=True)
     view = pd.DataFrame([{**r,"error_type":r.get("error_type",""),"retry_count":r.get("retry_count",0)} for r in rows])[["status", "error_type", "error", "retry_count", "question", "answer", "references"]]
     st.dataframe(view.style.map(lambda v: {"Success": "color: #16803c", "Review": "color: #d97706", "Fail": "color: #a16207", "Error": "color: #dc2626"}.get(v, ""), subset=["status"]), use_container_width=True, hide_index=True, column_config={"status": st.column_config.TextColumn("Status", width="small", pinned=True)})
     labels = ["{}. {}".format(i + 1, row["question"][:90]) for i, row in enumerate(rows)]
@@ -814,9 +810,19 @@ def dashboard():
         st.text(rows[selected].get("raw_answer", ""))
         st.markdown("**Raw citations (including tools)**")
         st.text(rows[selected].get("citations", ""))
-    st.download_button("Export Excel", export(rows, job.source_columns, job.source_rows), "test_results.xlsx")
     st.caption("Local checkpoint: " + str(job.path))
-    st.caption("Use Refresh reports to update the detailed testing results.")
+    st.caption("Testing results update automatically every second.")
+
+def testing_export():
+    job = st.session_state.get("job")
+    if job is None:
+        return
+    if st.button("Prepare latest testing Excel",key="gen_prepare_export"):
+        st.session_state["gen_prepared_export"] = export(job.snapshot(),job.source_columns,job.source_rows)
+        st.session_state["gen_prepared_export_id"] = str(job.path)
+    if st.session_state.get("gen_prepared_export_id") == str(job.path) and st.session_state.get("gen_prepared_export") is not None:
+        st.download_button("Download prepared testing Excel",st.session_state["gen_prepared_export"],"test_results.xlsx",key="gen_export",on_click="ignore")
+    st.caption("Prepare latest Excel again to include new results.")
 
 # Independent evaluation workspace; generation results are never overwritten.
 def validate_hybrid(result, row):
@@ -1381,7 +1387,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.1</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.2</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1804,6 +1810,7 @@ def live_status(auto_tick=None):
 
 st.button("Refresh reports",key="refresh_reports",help="Refresh tables, configuration, charts and Excel exports without restarting jobs.")
 dashboard()
+testing_export()
 with st.expander("AI Evaluation Studio", expanded=False):
     auto_tick = evaluation_workspace()
 live_status(auto_tick)
