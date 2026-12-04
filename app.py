@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.6")
+st.caption("Batch question testing · Local workspace · V2.2.7")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -1150,7 +1150,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.6</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.7</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1552,7 +1552,7 @@ def evaluation_workspace():
         st.caption("Adjust weights to recalculate cached judgments without another API call. Resume uses the current session cache; local checkpoint is saved for recovery.")
 
 
-def auto_tick():
+    def auto_tick():
         # Run automatic evaluation from the small live fragment, not from a full UI rerun.
         if source != "Current testing results" or mode == "Manual" or worker.paused:
             return
