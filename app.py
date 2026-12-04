@@ -1,4 +1,6 @@
 import io
+from datetime import datetime, timezone, timedelta
+from urllib.parse import urlsplit
 from email.utils import parsedate_to_datetime
 import base64
 from PIL import Image
@@ -19,11 +21,79 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
 
+def redact_debug(value, key=""):
+    text = str(value)
+    if key:
+        text = text.replace(key,"[REDACTED]")
+    text = re.sub(r"(?i)\bBearer\s+[^\s,\"']+", "Bearer [REDACTED]", text)
+    text = re.sub(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", "[REDACTED]", text)
+    text = re.sub(r'(?i)("?(?:api[_-]?key|authorization|access[_-]?token|password|secret)"?\s*[:=]\s*)("[^"]*"|[^\s,}]+)', r'\1"[REDACTED]"', text)
+    return text
+
+FATAL_API_ERRORS = ("Authentication Error","Permission Error","Token Quota Exceeded")
+
 class RetryHTTPError(ValueError):
-    def __init__(self, status, retry_after=None):
+    def __init__(self, status, retry_after=None, body="", content_type="", endpoint="", seconds=None, key=""):
         self.status = status
         self.retry_after = retry_after
-        super().__init__(f"HTTP {status}" + (": Gateway timed out waiting for AI server" if status == 524 else ""))
+        self.body = redact_debug(body,key)[:2000]
+        self.content_type = redact_debug(content_type,key)
+        parts = urlsplit(endpoint)
+        self.endpoint = redact_debug((parts.hostname or "") + parts.path,key)
+        self.seconds = seconds
+        try:
+            data = json.loads(body)
+        except (ValueError,TypeError):
+            data = {}
+        if not isinstance(data,dict):
+            data = {}
+        nested = data.get("error") if isinstance(data.get("error"),dict) else {}
+        self.error_code = redact_debug(data.get("code") or nested.get("code") or "",key)[:120]
+        self.server_message = redact_debug(data.get("message") or nested.get("message") or data.get("detail") or data.get("error") or self.body or "",key)[:500]
+        self.reset_at = redact_debug(data.get("resetAt") or nested.get("resetAt") or "",key)[:100]
+        signal = (self.error_code+" "+self.server_message).lower()
+        if "period_limit_exceeded" in signal or "daily token limit" in signal or "insufficient_quota" in signal or "monthly token limit" in signal:
+            self.kind = "Token Quota Exceeded"
+        elif status == 401 or "unauthorized" in signal or "invalid_api_key" in signal or "invalid api key" in signal:
+            self.kind = "Authentication Error"
+        elif status == 403 or "forbidden" in signal or "permission_denied" in signal:
+            self.kind = "Permission Error"
+        else:
+            self.kind = "Gateway Timeout" if status in (504,524) else "Rate Limit" if status == 429 else "API Error"
+        reset_display = self.reset_at
+        if self.reset_at:
+            try:
+                dt = datetime.fromisoformat(self.reset_at.replace("Z","+00:00"))
+                if dt.tzinfo is not None:
+                    reset_display = dt.astimezone(timezone(timedelta(hours=7))).strftime("%Y-%m-%d %H:%M:%S GMT+7")
+            except (ValueError,OverflowError):
+                pass
+        detail = f"HTTP {status}"
+        if self.error_code:
+            detail += " | " + self.error_code
+        if self.server_message:
+            detail += " | " + self.server_message
+        if reset_display:
+            detail += " | Reset: " + reset_display
+        super().__init__(detail)
+
+    @classmethod
+    def from_response(cls,response,key):
+        try:
+            body = response.text
+        except requests.exceptions.RequestException:
+            body = "[Could not read error response body]"
+        return cls(response.status_code,response.headers.get("Retry-After"),body,
+                   response.headers.get("Content-Type",""),response.url,
+                   response.elapsed.total_seconds(),key)
+
+def retry_diagnostics(exc):
+    if not isinstance(exc,RetryHTTPError):
+        return {}
+    return dict(http_status=exc.status,error_code=exc.error_code,server_message=exc.server_message,
+                response_body=exc.body,content_type=exc.content_type,endpoint=exc.endpoint,
+                response_seconds=exc.seconds,reset_at=exc.reset_at)
+
 
 class AIResponseError(ValueError):
     pass
@@ -66,6 +136,8 @@ def parse_evaluation_json(raw):
     return result
 
 def retry_kind(exc):
+    if isinstance(exc, RetryHTTPError):
+        return exc.kind
     if isinstance(exc, EvaluationJSONError):
         return "JSON Error"
     if isinstance(exc, AIResponseError):
@@ -93,16 +165,16 @@ def retry_kind(exc):
     return type(exc).__name__
 
 def safe_error(exc, key):
-    detail = str(exc)
-    if key:
-        detail = detail.replace(key,"[REDACTED]")
-    return type(exc).__name__ + ": " + detail[:500]
+    detail = redact_debug(exc,key)
+    return type(exc).__name__ + ": " + detail[:1000]
 
 def retry_delay(exc, attempt, policy, repairs=0):
     if attempt >= policy["max_retries"]:
         return None
     code = getattr(exc,"status",None)
     kind = retry_kind(exc)
+    if kind in FATAL_API_ERRORS:
+        return None
     repair = code is None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error")
     if repair:
         if not policy["repair"] or repairs >= 1:
@@ -468,7 +540,7 @@ class Job:
                         with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=attempt_stream) as response:
                             http_status = response.status_code
                             if http_status != 200:
-                                raise RetryHTTPError(http_status,response.headers.get("Retry-After"))
+                                raise RetryHTTPError.from_response(response,key)
                             if attempt_stream and "text/event-stream" in response.headers.get("Content-Type", "").lower():
                                 data = read_stream(response) if mode == "Softnix Default API" else read_openai_stream(response)
                             else:
@@ -490,7 +562,7 @@ class Job:
                         wait = retry_delay(exc,attempt,policy,repairs)
                         if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
                             repairs += 1
-                        history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait))
+                        history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode="streaming" if attempt_stream else "blocking",**retry_diagnostics(exc)))
                         with self.lock:
                             row.update(error=detail,error_type=kind,retry_count=attempt,retry_history=list(history))
                             self.request_phase = f"{kind}: {detail}"
@@ -523,7 +595,10 @@ class Job:
                 if update["status"] in ("Fail", "Error"):
                     self.run_errors += 1
                     self.consecutive_failures.append((question_number, row["status"] + ": " + row["error"]))
-                    if self.run_errors >= 4:
+                    if update.get("error_type") in FATAL_API_ERRORS:
+                        self.failure = "Auto-stopped: " + row["error_type"] + " — " + row["error"]
+                        self.stop.set()
+                    elif self.run_errors >= 4:
                         self.failure = "Auto-stopped: 4 consecutive questions failed."
                         self.stop.set()
                 else:
@@ -540,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.2")
+st.caption("Batch question testing · Local workspace · V2.2.3")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -827,7 +902,7 @@ INPUT:
         request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
     with requests.post(request_url, headers={"Authorization":"Bearer "+key}, json=payload, timeout=timeout, stream=streaming, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise RetryHTTPError(response.status_code,response.headers.get("Retry-After"))
+            raise RetryHTTPError.from_response(response,key)
         content_type = response.headers.get("Content-Type","").lower()
         if streaming and "application/json" not in content_type and "html" not in content_type:
             try:
@@ -985,7 +1060,7 @@ class EvaluationWorker:
                                 repair_note = detail
                             fallback = wait is not None and actual_mode == "streaming" and (kind in ("Interrupted Stream","Streaming Error") or isinstance(exc,EvaluationJSONError) and exc.stage == "Streaming event JSON")
                             next_mode = "blocking" if fallback else actual_mode
-                            history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode=actual_mode,next_response_mode=next_mode))
+                            history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode=actual_mode,next_response_mode=next_mode,**retry_diagnostics(exc)))
                             entry = dict(status="Evaluation Error",error_type=kind,error=detail)
                             with self.lock:
                                 self.cache[token] = dict(status="Running",retry_count=attempt,retry_history=list(history),error_type=kind,error=detail,retry_phase="Waiting for Retry" if wait is not None else "Finalizing Error",retry_at=time.monotonic()+wait if wait is not None else None,response_mode=actual_mode)
@@ -1014,7 +1089,7 @@ class EvaluationWorker:
                         self.cache[token] = entry
                         if entry["status"] == "Evaluation Error":
                             self.error_streak.append((row["number"], entry["error_type"], entry["error"]))
-                            if len(self.error_streak) >= 4:
+                            if entry["error_type"] in FATAL_API_ERRORS or len(self.error_streak) >= 4:
                                 self.critical_stop = True
                                 self.paused = True
                                 self.stop.set()
@@ -1063,7 +1138,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.2</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.3</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
