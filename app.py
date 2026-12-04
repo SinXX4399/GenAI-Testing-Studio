@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.2")
+st.caption("Batch question testing · Local workspace · V2.3.3")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -817,12 +817,8 @@ def testing_export():
     job = st.session_state.get("job")
     if job is None:
         return
-    if st.button("Prepare latest testing Excel",key="gen_prepare_export"):
-        st.session_state["gen_prepared_export"] = export(job.snapshot(),job.source_columns,job.source_rows)
-        st.session_state["gen_prepared_export_id"] = str(job.path)
-    if st.session_state.get("gen_prepared_export_id") == str(job.path) and st.session_state.get("gen_prepared_export") is not None:
-        st.download_button("Download prepared testing Excel",st.session_state["gen_prepared_export"],"test_results.xlsx",key="gen_export",on_click="ignore")
-    st.caption("Prepare latest Excel again to include new results.")
+    st.download_button("Export Excel", data=lambda: export(job.snapshot(),job.source_columns,job.source_rows), file_name="test_results.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="gen_export", on_click="ignore")
+
 
 # Independent evaluation workspace; generation results are never overwritten.
 def validate_hybrid(result, row):
@@ -1387,7 +1383,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.2</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.3</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1724,12 +1720,7 @@ def evaluation_workspace():
         return buf.getvalue()
     with results_tab:
         if valid:
-            if st.button("Prepare latest evaluation Excel",key="ev_prepare_export"):
-                st.session_state["ev_prepared_export"] = build_export()
-                st.session_state["ev_prepared_export_id"] = str(worker.path)
-            if st.session_state.get("ev_prepared_export_id") == str(worker.path) and st.session_state.get("ev_prepared_export") is not None:
-                st.download_button("Download prepared Excel", st.session_state["ev_prepared_export"], "evaluation_results.xlsx", key="ev_export",on_click="ignore")
-            st.caption("Prepare latest Excel before downloading again to include newly completed questions.")
+            st.download_button("Export Excel", data=build_export, file_name="evaluation_results.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="ev_export", on_click="ignore")
         st.caption("Adjust weights to recalculate cached judgments without another API call. Local checkpoint is saved for recovery.")
 
     def auto_tick():
