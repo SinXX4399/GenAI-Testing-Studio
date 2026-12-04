@@ -28,7 +28,46 @@ class RetryHTTPError(ValueError):
 class AIResponseError(ValueError):
     pass
 
+class EvaluationJSONError(ValueError):
+    def __init__(self, stage, exc, raw=None):
+        self.stage = stage
+        shape = ("empty" if not raw.strip() else "HTML-like" if raw.lstrip().startswith("<") else "object-like" if raw.lstrip().startswith("{") else "other text") if isinstance(raw,str) else "unknown"
+        super().__init__(f"{stage}: {exc}; chars={len(raw) if isinstance(raw,str) else 'unknown'}; shape={shape}")
+
+def parse_evaluation_json(raw):
+    raw = raw.strip().lstrip("\ufeff").strip()
+    try:
+        result = json.loads(raw)
+    except json.JSONDecodeError as original:
+        fence = chr(96)*3
+        matches = re.findall(fence+r"(?:json)?\s*(.*?)"+fence, raw, flags=re.I|re.S)
+        if raw.startswith(("{","[")):
+            raise EvaluationJSONError("Evaluator output JSON",original,raw) from original
+        if len(matches)==1 and not raw[:raw.index(fence)].strip().startswith(("{","[")):
+            candidate = matches[0].strip()
+            try:
+                result = json.loads(candidate)
+            except json.JSONDecodeError as exc:
+                raise EvaluationJSONError("Evaluator output JSON",exc,candidate) from exc
+        elif not matches and fence not in raw and "{" in raw:
+            start = raw.index("{")
+            if any(c in raw[:start] for c in "{}[]"):
+                raise EvaluationJSONError("Evaluator output JSON",original,raw) from original
+            try:
+                result,end = json.JSONDecoder().raw_decode(raw,start)
+            except json.JSONDecodeError as exc:
+                raise EvaluationJSONError("Evaluator output JSON",exc,raw) from exc
+            if any(c in raw[end:] for c in "{}[]"):
+                raise EvaluationJSONError("Evaluator output JSON (extra data)",original,raw) from original
+        else:
+            raise EvaluationJSONError("Evaluator output JSON",original,raw) from original
+    if not isinstance(result,dict):
+        raise ValueError("Evaluator JSON must be an object")
+    return result
+
 def retry_kind(exc):
+    if isinstance(exc, EvaluationJSONError):
+        return "JSON Error"
     if isinstance(exc, AIResponseError):
         return "AI Response Error"
     code = getattr(exc,"status",None)
@@ -722,12 +761,17 @@ INPUT:
     with requests.post(request_url, headers={"Authorization":"Bearer "+key}, json=payload, timeout=timeout, stream=streaming, allow_redirects=False) as response:
         if response.status_code != 200:
             raise RetryHTTPError(response.status_code,response.headers.get("Retry-After"))
-        if streaming and "text/event-stream" in response.headers.get("Content-Type","").lower():
-            data = read_openai_stream(response,on_progress) if is_openai else read_stream(response, on_progress=on_progress)
-        elif streaming and "application/json" not in response.headers.get("Content-Type","").lower():
-            data = read_openai_stream(response,on_progress) if is_openai else read_stream(response, on_progress=on_progress)
+        content_type = response.headers.get("Content-Type","").lower()
+        if streaming and "application/json" not in content_type and "html" not in content_type:
+            try:
+                data = read_openai_stream(response,on_progress) if is_openai else read_stream(response,on_progress=on_progress)
+            except json.JSONDecodeError as exc:
+                raise EvaluationJSONError("Streaming event JSON",exc,exc.doc) from exc
         else:
-            data = response.json()
+            try:
+                data = response.json()
+            except json.JSONDecodeError as exc:
+                raise EvaluationJSONError("API response JSON",exc,exc.doc) from exc
         check_api_error(data)
         answer = data["choices"][0]["message"]["content"] if is_openai else data["answer"]
         if not isinstance(answer,str):
@@ -738,8 +782,7 @@ INPUT:
         failure = response_failure(raw)
         if failure:
             raise AIResponseError(failure)
-    raw = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", raw, flags=re.I)
-    result = json.loads(raw)
+    result = parse_evaluation_json(raw)
     if engine == "Hybrid NLG":
         result = validate_hybrid(result, row)
     for n in names:
@@ -847,9 +890,10 @@ class EvaluationWorker:
                     history = []
                     repairs = 0
                     repair_note = ""
+                    actual_mode = response_mode
                     for attempt in range(policy["max_retries"]+1):
                         try:
-                            result = evaluate_one(row, engine, endpoint, key, timeout, response_mode, on_progress, api_type, model, system_prompt, repair_note)
+                            result = evaluate_one(row, engine, endpoint, key, timeout, actual_mode, on_progress, api_type, model, system_prompt, repair_note)
                             entry = dict(status="Evaluated", result=result)
                             break
                         except Exception as exc:
@@ -859,10 +903,12 @@ class EvaluationWorker:
                             if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
                                 repairs += 1
                                 repair_note = detail
-                            history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait))
+                            fallback = wait is not None and actual_mode == "streaming" and (kind in ("Interrupted Stream","Streaming Error") or isinstance(exc,EvaluationJSONError) and exc.stage == "Streaming event JSON")
+                            next_mode = "blocking" if fallback else actual_mode
+                            history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode=actual_mode,next_response_mode=next_mode))
                             entry = dict(status="Evaluation Error",error_type=kind,error=detail)
                             with self.lock:
-                                self.cache[token] = dict(status="Running",retry_count=attempt,retry_history=list(history),error_type=kind,error=detail)
+                                self.cache[token] = dict(status="Running",retry_count=attempt,retry_history=list(history),error_type=kind,error=detail,retry_phase="Waiting for Retry" if wait is not None else "Finalizing Error",retry_at=time.monotonic()+wait if wait is not None else None,response_mode=actual_mode)
                                 self.response_phase = f"{kind}: {detail}"
                             if wait is None or self.stop.is_set():
                                 break
@@ -871,7 +917,10 @@ class EvaluationWorker:
                             if self.stop.wait(wait):
                                 break
                             with self.lock:
-                                self.response_phase = f"Retrying {attempt+1}/{policy['max_retries']} — {kind}: {detail}"
+                                actual_mode = next_mode
+                                self.response_mode = actual_mode
+                                self.cache[token].update(retry_phase=f"Retrying {attempt+1}/{policy['max_retries']}",retry_count=attempt+1,retry_at=None,response_mode=actual_mode)
+                                self.response_phase = f"Retrying {attempt+1}/{policy['max_retries']} ({actual_mode}) — {kind}: {detail}"
                                 self.received_chars = 0
                                 self.first_response_seconds = None
                     entry.update(retry_count=attempt,retry_history=list(history))
@@ -879,7 +928,7 @@ class EvaluationWorker:
                         entry["seconds"] = time.monotonic()-started
                         entry["first_response_seconds"] = self.first_response_seconds
                         entry["received_chars"] = self.received_chars
-                        entry["response_mode"] = response_mode
+                        entry["response_mode"] = actual_mode
                         entry["api_type"] = api_type
                         entry["evaluator_model"] = entry.get("result",{}).get("evaluator_model") or model
                         self.cache[token] = entry
@@ -934,7 +983,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.1.11</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.1.12</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1117,8 +1166,13 @@ def evaluation_workspace():
         item["retry_count"] = entry.get("retry_count",0)
         item["retry_history"] = json.dumps(entry.get("retry_history",[]),ensure_ascii=False)
         item["error_type"] = entry.get("error_type","")
-        item["error_detail"] = entry.get("error","") if item["evaluation_status"] == "Evaluation Error" else ""
+        item["error_detail"] = entry.get("error","")
         item["display_result"] = "Error" if item["evaluation_status"] == "Evaluation Error" else item["evaluation_result"] or item["evaluation_status"]
+        if item["evaluation_status"] == "Running" and entry.get("retry_phase"):
+            item["display_result"] = entry["retry_phase"]
+            if entry.get("retry_at") is not None:
+                remaining = max(0,int(entry["retry_at"]-time.monotonic()+0.999))
+                item["display_result"] += f" ({remaining}s)"
     report = pd.DataFrame(output)
     if report.empty:
         return
@@ -1157,7 +1211,7 @@ def evaluation_workspace():
         first = ["display_result","number","error_type","error_detail","retry_count","evaluation_score","precision","recall","f1_score","question","expected_answer","generated_answer"]
         ordered = first + [c for c in visible.columns if c not in first]
         colors = {"Pass":"#16803c","Not pass":"#dc2626","Error":"#dc2626","Review required":"#d97706","Running":"#2563eb","Pending":"#64748b","Skipped":"#64748b"}
-        styled = visible[ordered].style.map(lambda v: "color: "+colors.get(v,"#64748b")+"; font-weight: bold", subset=["display_result"]).map(lambda v: "color: #dc2626" if v else "", subset=["error_type","error_detail"])
+        styled = visible[ordered].style.map(lambda v: "color: "+colors.get(v,"#d97706" if str(v).startswith(("Retrying","Waiting for Retry","Finalizing Error")) else "#64748b")+"; font-weight: bold", subset=["display_result"]).map(lambda v: "color: #dc2626" if v else "", subset=["error_type","error_detail"])
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config={"display_result":st.column_config.TextColumn("Evaluation Result", pinned=True),"number":st.column_config.TextColumn("No."),"error_type":"Error Type","error_detail":"Error Detail"})
     with cards_tab:
         if st.session_state.get("ev_inspect",0) not in range(len(output)):
@@ -1176,7 +1230,9 @@ def evaluation_workspace():
         st.write(card["question"])
         if card["evaluation_status"] == "Evaluation Error":
             st.error(card["error_type"] + ": " + card["error_detail"])
-        st.write("Status:", card["evaluation_status"], "| Result:", card["evaluation_result"] or "—")
+        st.write("Status:", card["display_result"], "| Result:", card["evaluation_result"] or "—")
+        if card["evaluation_status"] == "Running" and card["error_type"]:
+            st.warning(card["error_type"] + ": " + card["error_detail"])
         metrics = st.columns(4)
         for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
             value = card.get(n)
