@@ -206,7 +206,7 @@ def retry_config(prefix, disabled=False):
     repair = st.checkbox("Retry JSON / schema errors",True,key=prefix+"_repair",disabled=disabled or not enabled)
     return dict(max_retries=int(count) if enabled else 0,delay=int(delay),backoff=backoff,repair=repair)
 
-def read_stream(response, on_progress=None):
+def read_stream(response, on_progress=None, on_chunk=None):
     """Experimental SSE adapter; require an explicit completion event."""
     chunks = []
     metadata = {}
@@ -230,6 +230,8 @@ def read_stream(response, on_progress=None):
                 metadata[field] = event[field]
         if kind in ("message", "agent_message") and isinstance(event.get("answer"), str):
             chunks.append(event["answer"])
+            if on_chunk:
+                on_chunk(event["answer"])
             if on_progress:
                 on_progress("Receiving answer", sum(map(len, chunks)))
         if kind in ("message_end", "done"):
@@ -252,7 +254,7 @@ def openai_endpoint(url, resource="chat/completions"):
             break
     return url + "/" + resource
 
-def read_openai_stream(response, on_progress=None):
+def read_openai_stream(response, on_progress=None, on_chunk=None):
     response.encoding = "utf-8"
     chunks = []
     model = ""
@@ -280,6 +282,8 @@ def read_openai_stream(response, on_progress=None):
             content = delta.get("content")
             if isinstance(content, str):
                 chunks.append(content)
+                if on_chunk:
+                    on_chunk(content)
                 chars += len(content)
                 if on_progress:
                     on_progress("Receiving answer", chars)
@@ -506,6 +510,7 @@ class Job:
         self.run_errors = 0
         self.consecutive_failures.clear()
         policy = policy or dict(max_retries=2,delay=5,backoff=True,repair=True)
+        batch_stream = streaming
         for question_number, row in enumerate(self.rows, 1):
             if self.stop.is_set():
                 break
@@ -513,7 +518,7 @@ class Job:
                 continue
             start = time.monotonic()
             with self.lock:
-                row.update(status="Running",error="",error_type="",retry_count=0,retry_history=[])
+                row.update(status="Running",error="",error_type="",retry_count=0,retry_history=[],partial_response="",attempt_started=None,retry_at=None,response_mode="streaming" if batch_stream else "blocking",received_chars=0)
                 self.request_started = start
                 self.request_phase = "Waiting for AI response…"
             http_status = None
@@ -529,8 +534,18 @@ class Job:
                     payload = dict(identity_key=identity, inputs={}, files=[], query=row["question"], conversation_id="", citation=True, response_mode="streaming" if streaming else "blocking")
                 else:
                     payload = dict(model=model, messages=openai_messages(row["question"], system_prompt), stream=streaming)
-                attempt_stream = streaming
+                attempt_stream = batch_stream
                 for attempt in range(policy["max_retries"]+1):
+                    attempt_started = time.monotonic()
+                    partial_chunks = []
+                    def on_chunk(chunk):
+                        partial_chunks.append(chunk)
+                        with self.lock:
+                            row["received_chars"] += len(chunk)
+                            self.request_phase = "Receiving answer…"
+                    with self.lock:
+                        row.update(retry_count=attempt,attempt_started=attempt_started,retry_at=None,response_mode="streaming" if attempt_stream else "blocking",received_chars=0)
+                        self.request_phase = ("Retrying "+str(attempt)+"/"+str(policy["max_retries"])+" — " if attempt else "") + "Waiting for AI response ("+row["response_mode"]+")"
                     try:
                         http_status = None
                         if mode == "Softnix Default API":
@@ -542,7 +557,7 @@ class Job:
                             if http_status != 200:
                                 raise RetryHTTPError.from_response(response,key)
                             if attempt_stream and "text/event-stream" in response.headers.get("Content-Type", "").lower():
-                                data = read_stream(response) if mode == "Softnix Default API" else read_openai_stream(response)
+                                data = read_stream(response,on_chunk=on_chunk) if mode == "Softnix Default API" else read_openai_stream(response,on_chunk=on_chunk)
                             else:
                                 data = response.json()
                         check_api_error(data)
@@ -562,18 +577,25 @@ class Job:
                         wait = retry_delay(exc,attempt,policy,repairs)
                         if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
                             repairs += 1
-                        history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode="streaming" if attempt_stream else "blocking",**retry_diagnostics(exc)))
+                        fallback = bool(wait is not None and attempt_stream and policy.get("stream_fallback",True) and kind in ("Interrupted Stream","Streaming Error","Connection Error","Timeout","JSON Error"))
+                        next_stream = False if fallback else attempt_stream
+                        partial = "".join(partial_chunks)
+                        if partial.strip():
+                            last_raw_answer = partial
+                            last_answer,last_references = split_answer(clean_status_text(partial))
+                        history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode="streaming" if attempt_stream else "blocking",next_response_mode="streaming" if next_stream else "blocking",attempt_seconds=round(time.monotonic()-attempt_started,2),partial_chars=len(partial),**retry_diagnostics(exc)))
                         with self.lock:
-                            row.update(error=detail,error_type=kind,retry_count=attempt,retry_history=list(history))
+                            row.update(error=detail,error_type=kind,retry_count=attempt,retry_history=list(history),partial_response=partial or row.get("partial_response",""),attempt_started=None,retry_at=time.monotonic()+wait if wait is not None else None)
                             self.request_phase = f"{kind}: {detail}"
                         if wait is None or self.stop.is_set():
                             raise
                         with self.lock:
-                            self.request_phase = f"Retry {attempt+1}/{policy['max_retries']} in {wait:.0f}s — {kind}: {detail}"
+                            self.request_phase = f"Waiting for Retry {attempt+1}/{policy['max_retries']} ({'blocking' if not next_stream else 'streaming'}) — {kind}: {detail}"
                         if self.stop.wait(wait):
                             raise
-                        with self.lock:
-                            self.request_phase = f"Retrying {attempt+1}/{policy['max_retries']} — {kind}: {detail}"
+                        attempt_stream = next_stream
+                if streaming and not attempt_stream and policy.get("keep_blocking",False):
+                    batch_stream = False
                 clean_answer, references = split_answer(clean_status_text(answer))
                 failure_reason = response_failure(clean_answer)
                 review = review_reason(clean_answer) if not failure_reason else ""
@@ -582,7 +604,9 @@ class Job:
             except Exception as exc:
                 update = dict(status="Error", error=safe_error(exc,key), error_type=retry_kind(exc), answer=last_answer, raw_answer=last_raw_answer, references=last_references, source_documents="")
             with self.lock:
-                row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2), retry_count=attempt, retry_history=list(history))
+                row.update(update, http_status=http_status, seconds=round(time.monotonic()-start, 2), retry_count=attempt, retry_history=list(history),attempt_started=None,retry_at=None)
+                if update["status"] == "Error" and row.get("partial_response"):
+                    row["error"] += " | Incomplete streaming response retained; not a completed answer."
                 if update["status"] != "Error":
                     row["error_type"] = "AI Response Failure" if update["status"] == "Fail" else ""
                 self.request_started = None
@@ -615,7 +639,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.5")
+st.caption("Batch question testing · Local workspace · V2.3.6")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -635,6 +659,8 @@ with st.sidebar:
     delay = st.number_input("Delay between requests (seconds)", 0.0, 60.0, 1.0, disabled=active)
     st.subheader("Retry settings")
     gen_policy = retry_config("gen_retry",active)
+    gen_policy["stream_fallback"] = st.checkbox("Fallback to blocking on stream failure",value=True,key="gen_stream_fallback",disabled=active or not streaming)
+    gen_policy["keep_blocking"] = st.checkbox("Keep blocking for remaining batch after successful fallback",value=False,key="gen_keep_blocking",disabled=active or not streaming or not gen_policy["stream_fallback"])
     st.caption("Each question starts a new conversation. Credentials are not saved to disk.")
 
 uploaded = st.file_uploader("Upload question workbook", type=["xlsx"], disabled=active)
@@ -767,10 +793,19 @@ def dashboard():
         else:
             status_text = "Testing paused. Resume pending questions to continue."
         st.markdown("**"+status_text+"**")
-        st.metric("Elapsed time", f"{elapsed // 60:02d}:{elapsed % 60:02d}" if running else "—")
-        st.write(running[1]["question"] if running else "—")
-        st.caption(request_phase if running else status_text)
-        st.text("\n".join(str(x) for x in running[1].get("retry_history",[])) if running else "")
+        current_row = running[1] if running else {}
+        attempt_start = current_row.get("attempt_started")
+        retry_at = current_row.get("retry_at")
+        timer1,timer2,timer3,timer4 = st.columns(4)
+        timer1.metric("Total question time", f"{elapsed // 60:02d}:{elapsed % 60:02d}" if running else "—")
+        timer2.metric("Current attempt", f"{max(0,time.monotonic()-attempt_start):.0f}s" if running and attempt_start is not None else "—")
+        timer3.metric("Response mode",current_row.get("response_mode","—"))
+        timer4.metric("Retry count",current_row.get("retry_count",0) if running else "—")
+        st.write(current_row.get("question","—"))
+        countdown = f" | {max(0,int(retry_at-time.monotonic()+0.999))}s remaining" if retry_at is not None else ""
+        st.caption((request_phase+countdown) if running else status_text)
+        st.caption(f"Received characters: {current_row.get('received_chars',0)}")
+        st.dataframe(pd.DataFrame(current_row.get("retry_history",[]),columns=["attempt","error_type","error","retry_in","response_mode","next_response_mode","attempt_seconds","partial_chars"]),hide_index=True,use_container_width=True)
     ok = sum(r["status"]=="Success" for r in rows)
     errors = sum(r["status"]=="Error" for r in rows)
     fails = sum(r["status"]=="Fail" for r in rows)
@@ -808,6 +843,9 @@ def dashboard():
         st.text(rows[selected].get("source_documents") or "No document names returned by API")
         st.markdown("**Original answer**")
         st.text(rows[selected].get("raw_answer", ""))
+        if rows[selected].get("partial_response"):
+            st.warning("Incomplete response from an interrupted attempt (not a completed answer).")
+            st.text(rows[selected]["partial_response"])
         st.markdown("**Raw citations (including tools)**")
         st.text(rows[selected].get("citations", ""))
     st.caption("Local checkpoint: " + str(job.path))
@@ -1554,7 +1592,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.5</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.6</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
