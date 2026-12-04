@@ -540,7 +540,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.1")
+st.caption("Batch question testing · Local workspace · V2.2.2")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -821,16 +821,10 @@ INPUT:
             field: "" if row.get(field) is None else str(row[field])
             for field in fields
         }
-        query = "Evaluate the provided inputs. Return valid JSON only."
-        if engine != "Hybrid NLG":
-            query += " Return the five independent quality scores from 0 to 100 and the required flags, reason and point arrays."
-        if repair_note:
-            # Do not interpolate raw validation errors or data into a server template.
-            query += " The previous output failed validation. Return a fresh complete JSON object with all required fields and valid escaped strings."
-        payload = {"identity_key":"testing-studio-evaluator","inputs":structured_inputs,
-                   "files":[],"query":query,"conversation_id":"","citation":False,
-                   "response_mode":response_mode}
-    request_url = openai_endpoint(endpoint) if is_openai else endpoint
+        payload = {"inputs":structured_inputs,"citation":True,"response_mode":response_mode}
+    request_url = openai_endpoint(endpoint) if is_openai else endpoint.strip().rstrip("/")
+    if not is_openai and request_url.endswith("/chat-messages"):
+        request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
     with requests.post(request_url, headers={"Authorization":"Bearer "+key}, json=payload, timeout=timeout, stream=streaming, allow_redirects=False) as response:
         if response.status_code != 200:
             raise RetryHTTPError(response.status_code,response.headers.get("Retry-After"))
@@ -846,7 +840,20 @@ INPUT:
             except json.JSONDecodeError as exc:
                 raise EvaluationJSONError("API response JSON",exc,exc.doc) from exc
         check_api_error(data)
-        answer = data["choices"][0]["message"]["content"] if is_openai else data["answer"]
+        if is_openai:
+            answer = data["choices"][0]["message"]["content"]
+        elif isinstance(data,dict):
+            answer = data.get("answer")
+            if answer is None and isinstance(data.get("data"),dict):
+                answer = data["data"].get("answer")
+            if answer is None and ("counts" in data or "correctness" in data):
+                answer = data
+            if isinstance(answer,dict):
+                answer = json.dumps(answer,ensure_ascii=False)
+            if answer is None:
+                raise ValueError("Completion API response has no answer field; check response schema")
+        else:
+            raise ValueError("Completion API response must be a JSON object")
         if not isinstance(answer,str):
             raise ValueError("Evaluator response content is not text")
         if on_progress:
@@ -1056,7 +1063,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.1</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.2</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1093,7 +1100,9 @@ def evaluation_workspace():
                 is_openai = api_type == "OpenAI Compatible API"
                 if not is_openai:
                     st.caption("Structured Inputs Mode · 7 evaluator fields sent directly through inputs.")
-                endpoint = st.text_input("Evaluator base URL / endpoint" if is_openai else "Evaluator endpoint", "https://genai.softnix.ai/external/openai" if is_openai else "https://genai.softnix.ai/external/api/chat-messages", key="ev_url_openai" if is_openai else "ev_url")
+                if not is_openai and st.session_state.get("ev_url","").rstrip("/").endswith("/chat-messages"):
+                    st.session_state["ev_url"] = st.session_state["ev_url"].rstrip("/")[:-len("/chat-messages")] + "/completion-messages"
+                endpoint = st.text_input("Evaluator base URL / endpoint" if is_openai else "Evaluator endpoint", "https://genai.softnix.ai/external/openai" if is_openai else "https://genai.softnix.ai/external/api/completion-messages", key="ev_url_openai" if is_openai else "ev_url")
                 key = st.text_input("Evaluator API key", type="password", key="ev_key_openai" if is_openai else "ev_key")
                 model = model_picker(endpoint,key,"ev_openai") if is_openai else ""
                 system_prompt = st.text_area("Evaluator System Prompt (optional)",key="ev_system_prompt",height=180) if is_openai else ""
