@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.4")
+st.caption("Batch question testing · Local workspace · V2.3.5")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -821,7 +821,80 @@ def testing_export():
 
 
 # Independent evaluation workspace; generation results are never overwritten.
+def repair_hybrid_structure(result):
+    # Copy only; do not mutate the original response or change semantic classifications.
+    from copy import deepcopy
+    repaired = deepcopy(result)
+    process = repaired.get("evaluation_process")
+    if not isinstance(process,dict):
+        return repaired,[]
+    gt,ai,analysis = (process.get(k) for k in ("ground_truth_key_points","ai_key_points","point_by_point_analysis"))
+    if not all(isinstance(x,list) for x in (gt,ai,analysis)):
+        return repaired,[]
+    changes = []
+    def normalize_id(value):
+        if isinstance(value,str):
+            value = value.strip()
+            if value.lower() in ("","null","none"):
+                return None
+        return value
+    for name,items in (("GT",gt),("AI",ai)):
+        for i,item in enumerate(items):
+            if isinstance(item,dict) and isinstance(item.get("id"),str):
+                old = item["id"]
+                new = old.strip()
+                if old != new:
+                    item["id"] = new
+                    changes.append(f"{name} key point {i+1}: trimmed ID whitespace")
+    unique = []
+    for i,item in enumerate(analysis):
+        if not isinstance(item,dict):
+            unique.append(item)
+            continue
+        label = item.get("classification")
+        if isinstance(label,str):
+            normalized = label.strip().lower()
+            if normalized != label:
+                item["classification"] = normalized
+                changes.append(f"Analysis {i+1}: normalized classification spelling")
+        for field in ("gt_id","ai_id"):
+            old = item.get(field)
+            new = normalize_id(old)
+            if old != new:
+                item[field] = new
+                changes.append(f"Analysis {i+1}: normalized {field}")
+        if item in unique:
+            changes.append(f"Analysis {i+1}: removed identical duplicate")
+        else:
+            unique.append(item)
+    # Only remove a forbidden ID if that exact declared ID has a proper
+    # classification elsewhere, or if it is not a declared ID at all.
+    # The strict validator still checks complete, unique coverage afterwards.
+    gt_ids = {x["id"] for x in gt if isinstance(x,dict) and isinstance(x.get("id"),str)}
+    ai_ids = {x["id"] for x in ai if isinstance(x,dict) and isinstance(x.get("id"),str)}
+    used_gt = {x["gt_id"] for x in unique if isinstance(x,dict) and x.get("classification") in ("tp","partial","fn") and isinstance(x.get("gt_id"),str)}
+    used_ai = {x["ai_id"] for x in unique if isinstance(x,dict) and x.get("classification") in ("tp","partial","fp","ref","neutral") and isinstance(x.get("ai_id"),str)}
+    for i,item in enumerate(unique):
+        if not isinstance(item,dict):
+            continue
+        label = item.get("classification")
+        for field,forbidden,declared,covered in (("gt_id",label in ("fp","ref","neutral"),gt_ids,used_gt),("ai_id",label=="fn",ai_ids,used_ai)):
+            value = item.get(field)
+            if forbidden and isinstance(value,str) and (value in covered or value not in declared):
+                item[field] = None
+                changes.append(f"Analysis {i+1}: removed forbidden {field}={value} for {label.upper()}")
+    # A forbidden ID removal may make otherwise identical rows duplicates.
+    final = []
+    for i,item in enumerate(unique):
+        if isinstance(item,dict) and item in final:
+            changes.append(f"Analysis {i+1}: removed identical duplicate after normalization")
+        else:
+            final.append(item)
+    process["point_by_point_analysis"] = final
+    return repaired,changes
+
 def validate_hybrid(result, row):
+    result, repairs = repair_hybrid_structure(result)
     process = result.get("evaluation_process")
     if not isinstance(process, dict) or not isinstance(process.get("generated_instructions"), str):
         raise ValueError("Missing evaluation instructions")
@@ -875,6 +948,7 @@ def validate_hybrid(result, row):
     for n in ("precision_reason","recall_reason","f1_reason","summary"):
         if not isinstance(result.get(n), str):
             raise ValueError("Missing "+n)
+    result["validation_repairs"] = repairs
     return result
 
 def build_evaluation_request(row, endpoint, api_type, model="", response_mode="blocking", engine="Hybrid NLG", system_prompt="", repair_note=""):
@@ -1421,6 +1495,11 @@ def render_evaluation_card(card, weights, names, details):
         st.write(card_text(card.get("incorrect_points")))
         st.markdown("**Evaluation reason**")
         st.write(card_text(card.get("evaluation_reason")))
+    if details.get("validation_repairs"):
+        with st.expander("Smart Repair — validation passed",expanded=False):
+            st.success("Structural repair passed strict validation. Classifications were not changed.")
+            for change in details["validation_repairs"]:
+                st.text(change)
     with st.expander("Scoring Breakdown"):
         if details.get("counts_recalculated") is True:
             st.info("Classification counts were recalculated locally from validated key points; no extra API call was needed.")
@@ -1475,7 +1554,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.4</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.5</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
