@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.0")
+st.caption("Batch question testing · Local workspace · V2.3.1")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -846,22 +846,24 @@ def validate_hybrid(result, row):
         if label not in counts:
             raise ValueError("Invalid classification")
         if label in ("tp","partial","fn"):
-            if g not in gids or g in used_gt:
-                raise ValueError("Invalid or duplicate GT match")
+            if not isinstance(g,str) or g not in gids or g in used_gt:
+                raise ValueError(f"Invalid or duplicate GT match: {g!r} ({label.upper()})")
             used_gt.add(g)
         elif g is not None:
-            raise ValueError("Unexpected GT id")
+            raise ValueError(f"Unexpected GT id: {label.upper()} requires gt_id=null (AI ID: {a})")
         if label != "fn":
-            if a not in aids or a in used_ai:
-                raise ValueError("Invalid or duplicate AI match")
+            if not isinstance(a,str) or a not in aids or a in used_ai:
+                raise ValueError(f"Invalid or duplicate AI match: {a!r} ({label.upper()})")
             used_ai.add(a)
         elif a is not None:
-            raise ValueError("Unexpected AI id")
+            raise ValueError(f"Unexpected AI id: FN requires ai_id=null (GT ID: {g})")
         counts[label] += 1
     if used_gt != set(gids) or used_ai != set(aids) or not gids:
-        raise ValueError("Key points not fully classified")
-    if result.get("counts") != counts or any(type(v) is not int for v in result["counts"].values()):
-        raise ValueError("Counts do not match analysis")
+        raise ValueError("Key points not fully classified: missing GT IDs="+str(sorted(set(gids)-used_gt))+"; missing AI IDs="+str(sorted(set(aids)-used_ai)) + ("; Ground Truth is empty" if not gids else ""))
+    # Validated point-by-point analysis is the authoritative count source.
+    reported_counts = result.get("counts")
+    result["counts_recalculated"] = not (isinstance(reported_counts, dict) and reported_counts == counts and all(type(v) is int for v in reported_counts.values()))
+    result["counts"] = counts
     matched = counts["tp"] + .5 * counts["partial"]
     denom = counts["tp"] + counts["partial"] + counts["fp"]
     p = matched / denom if denom else 0
@@ -894,7 +896,9 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
         if engine != "Hybrid NLG":
             prompt += "\n\nReturn independent correctness, completeness, reference_accuracy, relevance and consistency scores, flags, reason, missing_points and incorrect_points."
         if repair_note:
-            prompt += "\n\nReturn a fresh complete valid JSON object; the previous output failed validation."
+            prompt += "\n\nReturn a fresh complete valid JSON object; the previous output failed validation.\nValidation error: " + str(repair_note)[:500]
+            if engine == "Hybrid NLG":
+                prompt += "\nTP/PARTIAL require both IDs; FN requires GT ID and null AI ID; FP/REF/NEUTRAL require null GT ID and an AI ID. Classify every declared GT and AI ID exactly once. Do not invent IDs or change the ground truth to pass validation."
         return openai_endpoint(endpoint), {"model":model.strip(),"messages":[{"role":"user","content":prompt}],"stream":response_mode=="streaming"}
     values["generation_status"] = "running"
     request_url = endpoint.strip().rstrip("/")
@@ -1324,6 +1328,8 @@ def render_evaluation_card(card, weights, names, details):
         st.markdown("**Evaluation reason**")
         st.write(card_text(card.get("evaluation_reason")))
     with st.expander("Scoring Breakdown"):
+        if details.get("counts_recalculated") is True:
+            st.info("Classification counts were recalculated locally from validated key points; no extra API call was needed.")
         st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
         for n in ("precision_reason","recall_reason","f1_reason"):
             st.markdown("**"+n.replace("_"," ").title()+"**")
@@ -1375,7 +1381,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.0</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.1</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
