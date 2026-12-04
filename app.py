@@ -906,74 +906,35 @@ class EvaluationWorker:
 @st.fragment(run_every=2)
 def evaluation_workspace():
     st.markdown("""
+
     <style>
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) {
-        background: #F3F4F6;
-        border-radius: 14px;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) > details {
-        border: 1px solid #D8D5E4;
-        border-radius: 14px;
-        overflow: hidden;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) > details > summary {
-        background: #EAE6F4;
-        color: #343047;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) div[data-testid="stExpanderDetails"] {
-        background: #F3F4F6;
-    }
-    .evaluation-studio-heading {
-        background: linear-gradient(110deg, #F1ECFA, #E5DDF6);
-        color: #292438;
-        padding: 20px 18px;
-        border-radius: 12px 12px 0 0;
-        font-size: 1.65rem;
-        font-weight: 700;
-        letter-spacing: -0.025em;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="tab-list"] {
-        background: #EAE6F4;
-        padding: 8px 12px;
-        gap: 8px;
-        border-radius: 8px;
-        flex-wrap: wrap;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) button[role="tab"] {
-        color: #464052;
-        padding: 8px 14px;
-        border-radius: 8px;
-        font-weight: 600;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) button[role="tab"][aria-selected="true"] {
-        background: #7954B3;
-        color: white;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="tab-highlight"] {
-        background: transparent;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetric"] {
-        background: white;
-        border: 1px solid #DDD9E8;
-        border-radius: 12px;
-        padding: 16px;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetricValue"] {
-        color: #40305D;
-    }
-    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stVerticalBlockBorderWrapper"] {
-        background: white;
-        border-radius: 12px;
-    }
-    .evaluation-answer-heading {
-        background: #EEE9F8;
-        color: #40305D;
-        padding: 10px 12px;
-        border-radius: 8px;
-        font-weight: 600;
-    }
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) {background:#f3f4f6;border-radius:14px;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) > details {border:1px solid #d8d5e4;border-radius:14px;overflow:hidden;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) > details > summary {background:#eae6f4;color:#343047;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stExpanderDetails"] {background:#f3f4f6;}
+    .evaluation-studio-heading {display:flex;align-items:center;gap:14px;background:linear-gradient(110deg,#f7f4fc,#e5dcf8);color:#292438;padding:22px 20px;border-radius:12px;font-size:1.65rem;font-weight:700;letter-spacing:-.025em;}
+    .evaluation-studio-icon {display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;background:#7954b3;color:white;border-radius:12px;font-size:25px;flex-shrink:0;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) :is([role="tablist"],[data-baseweb="tab-list"]) {background:#eee9f8!important;padding:8px 12px!important;gap:8px!important;border-radius:10px;min-height:48px;flex-wrap:wrap;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [role="tab"] {color:#464052!important;padding:9px 16px!important;border-radius:8px!important;font-weight:600!important;height:auto!important;min-height:36px;border:0!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [role="tab"] p {font-weight:600!important;font-size:1rem!important;color:inherit!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [role="tab"][aria-selected="true"] {background:#7954b3!important;color:white!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [role="tab"]:hover:not([aria-selected="true"]) {background:#ded4ef!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) :is([data-baseweb="tab-highlight"],[data-baseweb="tab-border"]) {display:none!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [role="tabpanel"] {padding-top:14px;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) :is([data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="select"] > div,[data-baseweb="textarea"],input,textarea) {background-color:#fff!important;border-radius:8px;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="slider"] [role="slider"] {background:#7954b3!important;border-color:#7954b3!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="checkbox"] input:checked + div,
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="radio"] input:checked + div {background-color:#7954b3!important;border-color:#7954b3!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) :is([data-testid="stButton"],[data-testid="stDownloadButton"]) button:not(:disabled) {background:white!important;border:1px solid #c7b7e3!important;color:#64429c!important;border-radius:9px!important;font-weight:600;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) :is([data-testid="stButton"],[data-testid="stDownloadButton"]) button:hover:not(:disabled) {background:#eee9f8!important;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetric"] {background:white;border:1px solid #ddd9e8;border-radius:12px;padding:16px;min-height:90px;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetricValue"] {color:#40305d;}
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stVerticalBlockBorderWrapper"],
+    [data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .evaluation-answer-heading) {background:white;border-radius:12px;}
+    .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
+    .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading">AI Evaluation Studio · V2.1.10</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.1.11</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -991,32 +952,41 @@ def evaluation_workspace():
     with config_tab:
         names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
         profiles = {"Default":[40,25,20,10,5], "Legal":[45,20,30,3,2], "RAG":[35,25,25,10,5], "Customer Service":[30,25,5,30,10]}
-        profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
-        weights = {n: st.number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n) for i,n in enumerate(names)}
-        valid = sum(weights.values()) == 100
-        st.caption("Total weight: " + str(sum(weights.values())) + "%")
-        if not valid:
-            st.error("Total weight must equal 100%.")
-        threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
-        critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
-        api_type = st.radio("Evaluator API type", ["Softnix Default API","OpenAI Compatible API"],key="ev_api_type")
-        is_openai = api_type == "OpenAI Compatible API"
-        endpoint = st.text_input("Evaluator base URL / endpoint" if is_openai else "Evaluator endpoint", "https://genai.softnix.ai/external/openai" if is_openai else "https://genai.softnix.ai/external/api/chat-messages", key="ev_url_openai" if is_openai else "ev_url")
-        key = st.text_input("Evaluator API key", type="password", key="ev_key_openai" if is_openai else "ev_key")
-        model = model_picker(endpoint,key,"ev_openai") if is_openai else ""
-        system_prompt = st.text_area("Evaluator System Prompt (optional)",key="ev_system_prompt",height=180) if is_openai else ""
-        if is_openai:
-            st.caption("Enter the full Hybrid NLG system prompt if the endpoint does not apply the expert prompt automatically.")
-            if not model:
-                st.caption("Enter a Model ID to enable evaluation.")
-        timeout = st.number_input("Evaluator timeout (seconds)", 5, 600, 300, key="ev_timeout")
-        response_mode = st.radio("Evaluator response mode", ["streaming", "blocking"], format_func=lambda v: "Streaming (recommended)" if v == "streaming" else "Blocking", key="ev_response_mode")
-        st.caption("Streaming requires incremental server responses; gateway timeouts can still occur before the first event.")
-        st.subheader("Evaluator retry settings")
-        ev_policy = retry_config("ev_retry_policy",bool(existing_worker and existing_worker.thread and existing_worker.thread.is_alive()))
-        engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only"], key="ev_engine")
-        mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
-        source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source")
+        with st.container(border=True):
+            st.markdown("**Scoring configuration**")
+            profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
+            weight_columns = st.columns(5)
+            weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n) for i,n in enumerate(names)}
+            valid = sum(weights.values()) == 100
+            st.caption("Total weight: " + str(sum(weights.values())) + "%")
+            if not valid:
+                st.error("Total weight must equal 100%.")
+            threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
+            critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
+        connection_col, execution_col = st.columns(2)
+        with connection_col:
+            with st.container(border=True):
+                st.markdown("**Evaluator connection**")
+                api_type = st.radio("Evaluator API type", ["Softnix Default API","OpenAI Compatible API"],key="ev_api_type")
+                is_openai = api_type == "OpenAI Compatible API"
+                endpoint = st.text_input("Evaluator base URL / endpoint" if is_openai else "Evaluator endpoint", "https://genai.softnix.ai/external/openai" if is_openai else "https://genai.softnix.ai/external/api/chat-messages", key="ev_url_openai" if is_openai else "ev_url")
+                key = st.text_input("Evaluator API key", type="password", key="ev_key_openai" if is_openai else "ev_key")
+                model = model_picker(endpoint,key,"ev_openai") if is_openai else ""
+                system_prompt = st.text_area("Evaluator System Prompt (optional)",key="ev_system_prompt",height=180) if is_openai else ""
+                if is_openai:
+                    st.caption("Enter the full Hybrid NLG system prompt if the endpoint does not apply the expert prompt automatically.")
+                    if not model:
+                        st.caption("Enter a Model ID to enable evaluation.")
+                timeout = st.number_input("Evaluator timeout (seconds)", 5, 600, 300, key="ev_timeout")
+                response_mode = st.radio("Evaluator response mode", ["streaming", "blocking"], format_func=lambda v: "Streaming (recommended)" if v == "streaming" else "Blocking", key="ev_response_mode")
+                st.caption("Streaming requires incremental server responses; gateway timeouts can still occur before the first event.")
+        with execution_col:
+            with st.container(border=True):
+                st.subheader("Evaluator retry settings")
+                ev_policy = retry_config("ev_retry_policy",bool(existing_worker and existing_worker.thread and existing_worker.thread.is_alive()))
+                engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only"], key="ev_engine")
+                mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
+        source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source", horizontal=True)
         records = []
         if source == "Current testing results":
             current = st.session_state.get("job")
