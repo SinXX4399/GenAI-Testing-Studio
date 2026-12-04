@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.8")
+st.caption("Batch question testing · Local workspace · V2.2.9")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -1180,6 +1180,171 @@ def evaluation_live_dashboard(worker, tokens, imported):
     st.caption("Local checkpoint: "+str(worker.path))
     st.caption(("Checkpoint error: "+checkpoint_error) if checkpoint_error else "Live status updates every second.")
 
+def card_value(value):
+    return value is not None and pd.notna(value) and str(value).strip().lower() not in ("", "nan", "none", "null")
+
+def card_text(value):
+    return str(value) if card_value(value) else "—"
+
+def card_number(value):
+    try:
+        n = float(value)
+        return n if pd.notna(n) and abs(n) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+def reference_urls(value):
+    # Conservative matching: preserve path, query, fragment and scheme.
+    # Extract literal HTTP(S) links, including Markdown links.
+    if not card_value(value):
+        return {}
+    found = {}
+    for match in re.finditer(r"""https?://[^\s<>"'\x00-\x1f]+""", str(value), re.I):
+        url = match.group().rstrip(".,;!?。，”’、")
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1]
+        while url.endswith("]") and url.count("]") > url.count("["):
+            url = url[:-1]
+        try:
+            p = urlsplit(url)
+            if not p.hostname or p.username or p.password:
+                continue
+            port = p.port
+            host = p.hostname.lower()
+            if ":" in host:
+                host = "[" + host + "]"
+            scheme = p.scheme.lower()
+            if port is not None and (scheme, port) not in (("http",80),("https",443)):
+                host += ":" + str(port)
+            normalized = p._replace(scheme=scheme,netloc=host,path=p.path or "/").geturl()
+            found.setdefault(normalized,url)
+        except ValueError:
+            continue
+    return found
+
+def render_reference_comparison(card):
+    st.subheader("Reference Comparison")
+    score = card_number(card.get("reference_accuracy"))
+    st.metric("Reference Accuracy (AI)",f"{score:.2f}%" if score is not None else "N/A")
+    left,right = st.columns(2)
+    for col,label,field in ((left,"Expected Reference","expected_reference"),(right,"Generated Reference","generated_reference")):
+        with col:
+            with st.container(border=True):
+                st.markdown("**"+label+"**")
+                st.text(card_text(card.get(field)))
+    expected = reference_urls(card.get("expected_reference"))
+    generated = reference_urls(card.get("generated_reference"))
+    if not expected and not generated:
+        st.caption("URL comparison: N/A — no HTTP(S) URLs found in reference fields.")
+        return
+    st.markdown("**Reference URL Comparison**")
+    if not expected:
+        st.caption("N/A — no expected URL is available. Generated URLs are shown without judging their accuracy.")
+        st.dataframe(pd.DataFrame([{"Generated URL":u} for u in generated.values()]),hide_index=True,use_container_width=True)
+        return
+    matched = sorted(expected.keys() & generated.keys())
+    missing = sorted(expected.keys() - generated.keys())
+    extra = sorted(generated.keys() - expected.keys())
+    precision = len(matched)/len(generated) if generated else 0.0
+    recall = len(matched)/len(expected)
+    f1 = 2*precision*recall/(precision+recall) if precision+recall else 0.0
+    for col,label,value in zip(st.columns(3),("Matched URLs","Missing URLs","Extra URLs"),(len(matched),len(missing),len(extra))):
+        col.metric(label,value)
+    for col,label,value in zip(st.columns(3),("URL Precision","URL Recall","URL F1"),(precision,recall,f1)):
+        col.metric(label,f"{value:.2%}")
+    rows = [{"Expected URL":expected[k],"Generated URL":generated[k],"Result":"Matched"} for k in matched]
+    rows += [{"Expected URL":expected[k],"Generated URL":"","Result":"Missing"} for k in missing]
+    rows += [{"Expected URL":"","Generated URL":generated[k],"Result":"Extra"} for k in extra]
+    st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True,column_config={"Expected URL":st.column_config.LinkColumn("Expected URL"),"Generated URL":st.column_config.LinkColumn("Generated URL")})
+    st.caption("Unique literal URLs compared locally. Extra does not mean invalid. No link verification or score changes.")
+
+def render_evaluation_card(card, weights, names, details):
+    import altair as alt
+    st.subheader("Question Report Card — No. "+card_text(card.get("number")))
+    status = card_text(card.get("display_result"))
+    if status == "Pass":
+        st.success(status)
+    elif status in ("Not pass","Error") or card.get("evaluation_status") == "Evaluation Error":
+        st.error(status+" | "+card_text(card.get("error_detail")) if card.get("evaluation_status") == "Evaluation Error" else status)
+    elif status == "Review required":
+        st.warning(status)
+    else:
+        st.info(status)
+    for col,label,key,scale in zip(st.columns(4),("Overall Score","Precision","Recall","F1 Score"),("evaluation_score","precision","recall","f1_score"),(1,100,100,100)):
+        value = card_number(card.get(key))
+        col.metric(label,f"{value*scale:.2f}%" if value is not None else "—")
+    left,right = st.columns(2)
+    labels = ["TP","PARTIAL","FP","FN","REF","NEUTRAL"]
+    colors = ["#45AA80","#E8BB53","#DF6B79","#EB975C","#779BD8","#A5A5B4"]
+    counts = [card_number(card.get(k.lower())) for k in labels]
+    with left:
+        with st.container(border=True):
+            st.markdown("**Key Point Distribution**")
+            if all(v is not None and v >= 0 for v in counts) and sum(counts)>0:
+                frame = pd.DataFrame({"Classification":labels,"Count":counts,"Order":range(6)})
+                base = alt.Chart(frame).mark_arc(innerRadius=65,outerRadius=100).encode(theta=alt.Theta("Count:Q"),color=alt.Color("Classification:N",scale=alt.Scale(domain=labels,range=colors),legend=alt.Legend(orient="bottom",columns=3)),order="Order:Q",tooltip=["Classification:N","Count:Q"])
+                center = alt.Chart(pd.DataFrame({"Total":[str(int(sum(counts)))]})).mark_text(fontSize=30,fontWeight="bold",color="#66518F").encode(text="Total:N")
+                st.altair_chart((base+center).properties(height=275),use_container_width=True)
+                for col,label,value in zip(st.columns(3),labels[:3],counts[:3]):
+                    col.metric(label,int(value))
+                for col,label,value in zip(st.columns(3),labels[3:],counts[3:]):
+                    col.metric(label,int(value))
+            else:
+                st.caption("No key point classification data available.")
+    with right:
+        with st.container(border=True):
+            st.markdown("**Quality Assessment**")
+            rows = [{"Criterion":n.replace("_"," ").title(),"Score":card_number(card.get(n)),"Weight":weights[n]} for n in names]
+            valid_rows = [x for x in rows if x["Score"] is not None]
+            if valid_rows:
+                frame = pd.DataFrame(valid_rows)
+                chart = alt.Chart(frame).mark_bar(color="#A18ACB",cornerRadiusEnd=4).encode(x=alt.X("Score:Q",scale=alt.Scale(domain=[0,100]),title="Score (%)"),y=alt.Y("Criterion:N",sort=[x["Criterion"] for x in rows],title=None),tooltip=["Criterion:N",alt.Tooltip("Score:Q",format=".2f"),"Weight:Q"])
+                st.altair_chart(chart.properties(height=240),use_container_width=True)
+            for item in rows:
+                st.caption(f"{item['Criterion']} · Weight {item['Weight']}% · " + (f"{item['Score']:.2f}%" if item["Score"] is not None else "N/A"))
+    st.subheader("Question & Answer Comparison")
+    st.write(card_text(card.get("question")))
+    for col,label,field in zip(st.columns(2),("Expected Answer","Generated Answer"),("expected_answer","generated_answer")):
+        with col:
+            with st.container(border=True):
+                st.markdown("**"+label+"**")
+                st.write(card_text(card.get(field)))
+    render_reference_comparison(card)
+    st.subheader("Evaluation Summary")
+    st.write(card_text(card.get("summary") if card_value(card.get("summary")) else card.get("evaluation_reason")))
+    for field,label in (("critical_mismatch","Critical mismatch"),("review_required","Human review required")):
+        value = card.get(field)
+        if card_value(value) and str(value).lower() in ("true","1","1.0","yes"):
+            st.warning(label)
+    with st.expander("Missing points / Incorrect or unverified points"):
+        st.markdown("**Missing points**")
+        st.write(card_text(card.get("missing_points")))
+        st.markdown("**Incorrect / unverified points**")
+        st.write(card_text(card.get("incorrect_points")))
+        st.markdown("**Evaluation reason**")
+        st.write(card_text(card.get("evaluation_reason")))
+    with st.expander("Scoring Breakdown"):
+        st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+        for n in ("precision_reason","recall_reason","f1_reason"):
+            st.markdown("**"+n.replace("_"," ").title()+"**")
+            st.write(card_text(details.get(n,card.get(n))))
+    with st.expander("Detailed Key Point Analysis"):
+        process = details.get("evaluation_process") or {}
+        if process:
+            st.write(card_text(process.get("generated_instructions")))
+            for field,label in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
+                st.markdown("**"+label+"**")
+                st.dataframe(pd.DataFrame(process.get(field,[])),hide_index=True,use_container_width=True)
+        else:
+            st.caption("Detailed point-by-point data unavailable for this row.")
+    if card_value(card.get("retry_history")) and card.get("retry_history") != "[]":
+        with st.expander("Retry History"):
+            try:
+                st.dataframe(pd.DataFrame(json.loads(card["retry_history"])),hide_index=True)
+            except (TypeError,ValueError):
+                st.text(str(card["retry_history"]))
+    st.caption("Report snapshot — use Refresh reports for current results.")
+
 def evaluation_workspace():
     st.markdown("""
 
@@ -1210,7 +1375,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.8</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.9</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1480,56 +1645,8 @@ def evaluation_workspace():
         prev.button("Previous", key="ev_prev", on_click=move_card, args=(-1,), disabled=st.session_state.get("ev_inspect",0)==0)
         nxt.button("Next", key="ev_next", on_click=move_card, args=(1,), disabled=st.session_state.get("ev_inspect",0)==len(output)-1)
         selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
-        st.subheader("Question Report Card — No. "+str(output[selected]["number"]))
-        card = output[selected]
-        if card.get("retry_history") and card.get("retry_history") != "[]":
-            st.markdown("**Retry history**")
-            st.dataframe(pd.DataFrame(json.loads(card["retry_history"])),hide_index=True)
-        st.write(card["question"])
-        if card["evaluation_status"] == "Evaluation Error":
-            st.error(card["error_type"] + ": " + card["error_detail"])
-        st.write("Status:", card["display_result"], "| Result:", card["evaluation_result"] or "—")
-        if card["evaluation_status"] == "Running" and card["error_type"]:
-            st.warning(card["error_type"] + ": " + card["error_detail"])
-        metrics = st.columns(4)
-        for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
-            value = card.get(n)
-            col.metric(n.replace("_"," ").title(), f"{value*(1 if n == 'evaluation_score' else 100):.2f}%" if value is not None and pd.notna(value) else "—")
-        if card.get("tp") is not None and pd.notna(card.get("tp")):
-            for col,n in zip(st.columns(6),("tp","partial","fp","fn","ref","neutral")):
-                col.metric(n.upper(),card[n])
-        if card["critical_mismatch"]:
-            st.error("Critical mismatch")
-        if card["review_required"]:
-            st.warning("Human review required")
-        left,right = st.columns(2)
-        with left:
-            with st.container(border=True):
-                st.markdown('<div class="evaluation-answer-heading">Expected answer</div>', unsafe_allow_html=True)
-                st.write(output[selected]["expected_answer"])
-        with right:
-            with st.container(border=True):
-                st.markdown('<div class="evaluation-answer-heading">Generated answer</div>', unsafe_allow_html=True)
-                st.write(output[selected]["generated_answer"])
-        st.write(output[selected]["evaluation_reason"])
-        st.markdown("**Missing points**")
-        st.write(card["missing_points"] or "—")
-        st.markdown("**Incorrect / unverified points**")
-        st.write(card["incorrect_points"] or "—")
-        st.dataframe(pd.DataFrame([{"Criterion":n,"Score":card[n],"Weight":weights[n]} for n in names]),hide_index=True)
         details = cache.get(fingerprint(records[selected]),{}).get("result",{})
-        process = details.get("evaluation_process",{})
-        if process:
-            st.write(process["generated_instructions"])
-            st.markdown("**Ground Truth Key Points**")
-            st.dataframe(pd.DataFrame(process["ground_truth_key_points"]), hide_index=True)
-            st.markdown("**AI Key Points**")
-            st.dataframe(pd.DataFrame(process["ai_key_points"]), hide_index=True)
-            st.markdown("**Point-by-Point Analysis**")
-            st.dataframe(pd.DataFrame(process["point_by_point_analysis"]), hide_index=True)
-            for n in ("precision_reason","recall_reason","f1_reason","summary"):
-                st.markdown("**"+n.replace("_"," ").title()+"**")
-                st.write(details[n])
+        render_evaluation_card(output[selected],weights,names,details)
     with results_tab:
         if valid:
             buf = io.BytesIO()
