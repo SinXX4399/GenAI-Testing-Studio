@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.9")
+st.caption("Batch question testing · Local workspace · V2.3.0")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -1375,7 +1375,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.9</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.0</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1549,54 +1549,59 @@ def evaluation_workspace():
             st.info("Evaluation started. The live dashboard updates automatically.")
         evaluation_live_dashboard(worker, tuple(fingerprint(row) for row in eligible), imported_by_token)
         st.caption("Detailed reports and Excel exports are snapshots. Use Refresh reports for the latest results.")
-    output = []
-    for row in records:
-        entry = cache.get(fingerprint(row),{})
-        result = entry.get("result",{})
-        status = entry.get("status","Pending" if row in eligible else "Skipped")
-        applicable = {n:w for n,w in weights.items() if result.get(n) is not None}
-        score = round(sum(result[n]*w for n,w in applicable.items())/sum(applicable.values()),2) if status == "Evaluated" and valid and sum(applicable.values()) else None
-        verdict = ""
-        if score is not None:
-            verdict = "Review required" if result["review_required"] else "Not pass" if (critical and result["critical_mismatch"]) or score < threshold else "Pass"
-        output.append(dict(**row, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:result.get(n) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
-    for item,row in zip(output, records):
-        result = cache.get(fingerprint(row),{}).get("result",{})
-        for n in ("precision","recall","f1_score","precision_reason","recall_reason","f1_reason","summary"):
-            item[n] = result.get(n)
-        for n in ("tp","partial","fp","fn","ref","neutral"):
-            item[n] = result.get("counts",{}).get(n)
-        if not row["expected_answer"].strip() and row["generation_status"] in ("Success","Review"):
-            item.update(evaluation_status="Skipped", evaluation_result="Review required", evaluation_reason="Missing ground truth")
-    for item,row in zip(output,records):
-        entry = cache.get(fingerprint(row),{})
-        item["api_type"] = entry.get("api_type",api_type)
-        item["evaluator_model"] = entry.get("evaluator_model",model)
-        item["response_mode"] = entry.get("response_mode","")
-        item["first_response_seconds"] = entry.get("first_response_seconds")
-        item["received_chars"] = entry.get("received_chars")
-        item["retry_count"] = entry.get("retry_count",0)
-        item["retry_history"] = json.dumps(entry.get("retry_history",[]),ensure_ascii=False)
-        item["error_type"] = entry.get("error_type","")
-        item["error_detail"] = entry.get("error","")
-        item["display_result"] = "Error" if item["evaluation_status"] == "Evaluation Error" else item["evaluation_result"] or item["evaluation_status"]
-        if item["evaluation_status"] == "Running" and entry.get("retry_phase"):
-            item["display_result"] = entry["retry_phase"]
-            if entry.get("retry_at") is not None:
-                remaining = max(0,int(entry["retry_at"]-time.monotonic()+0.999))
-                item["display_result"] += f" ({remaining}s)"
-    if original_eval_frame is not None:
-        for idx,(pos,is_error) in imported_evaluations.items():
-            item = output[idx]
-            original = original_eval_frame.iloc[pos]
-            for name in list(item):
-                col_idx = find_column(list(original_eval_frame.columns),(name,))
-                if col_idx is not None and name not in ("number","question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status"):
-                    value = original.iloc[col_idx]
-                    item[name] = pd.to_numeric(value,errors="coerce") if name in ("evaluation_score","precision","recall","f1_score",*names,"tp","partial","fp","fn","ref","neutral") else value
-            item["evaluation_status"] = "Evaluation Error" if is_error else "Evaluated"
-            item["display_result"] = "Error" if is_error else item["evaluation_result"] or "Evaluated"
-    report = pd.DataFrame(output)
+    def build_report():
+        with worker.lock:
+            cache = {k: dict(v) for k,v in worker.cache.items()}
+        output = []
+        for row in records:
+            entry = cache.get(fingerprint(row),{})
+            result = entry.get("result",{})
+            status = entry.get("status","Pending" if row in eligible else "Skipped")
+            applicable = {n:w for n,w in weights.items() if result.get(n) is not None}
+            score = round(sum(result[n]*w for n,w in applicable.items())/sum(applicable.values()),2) if status == "Evaluated" and valid and sum(applicable.values()) else None
+            verdict = ""
+            if score is not None:
+                verdict = "Review required" if result["review_required"] else "Not pass" if (critical and result["critical_mismatch"]) or score < threshold else "Pass"
+            output.append(dict(**row, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:result.get(n) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
+        for item,row in zip(output, records):
+            result = cache.get(fingerprint(row),{}).get("result",{})
+            for n in ("precision","recall","f1_score","precision_reason","recall_reason","f1_reason","summary"):
+                item[n] = result.get(n)
+            for n in ("tp","partial","fp","fn","ref","neutral"):
+                item[n] = result.get("counts",{}).get(n)
+            if not row["expected_answer"].strip() and row["generation_status"] in ("Success","Review"):
+                item.update(evaluation_status="Skipped", evaluation_result="Review required", evaluation_reason="Missing ground truth")
+        for item,row in zip(output,records):
+            entry = cache.get(fingerprint(row),{})
+            item["api_type"] = entry.get("api_type",api_type)
+            item["evaluator_model"] = entry.get("evaluator_model",model)
+            item["response_mode"] = entry.get("response_mode","")
+            item["first_response_seconds"] = entry.get("first_response_seconds")
+            item["received_chars"] = entry.get("received_chars")
+            item["retry_count"] = entry.get("retry_count",0)
+            item["retry_history"] = json.dumps(entry.get("retry_history",[]),ensure_ascii=False)
+            item["error_type"] = entry.get("error_type","")
+            item["error_detail"] = entry.get("error","")
+            item["display_result"] = "Error" if item["evaluation_status"] == "Evaluation Error" else item["evaluation_result"] or item["evaluation_status"]
+            if item["evaluation_status"] == "Running" and entry.get("retry_phase"):
+                item["display_result"] = entry["retry_phase"]
+                if entry.get("retry_at") is not None:
+                    remaining = max(0,int(entry["retry_at"]-time.monotonic()+0.999))
+                    item["display_result"] += f" ({remaining}s)"
+        if original_eval_frame is not None:
+            for idx,(pos,is_error) in imported_evaluations.items():
+                item = output[idx]
+                original = original_eval_frame.iloc[pos]
+                for name in list(item):
+                    col_idx = find_column(list(original_eval_frame.columns),(name,))
+                    if col_idx is not None and name not in ("number","question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status"):
+                        value = original.iloc[col_idx]
+                        item[name] = pd.to_numeric(value,errors="coerce") if name in ("evaluation_score","precision","recall","f1_score",*names,"tp","partial","fp","fn","ref","neutral") else value
+                item["evaluation_status"] = "Evaluation Error" if is_error else "Evaluated"
+                item["display_result"] = "Error" if is_error else item["evaluation_result"] or "Evaluated"
+        report = pd.DataFrame(output)
+        return report, output, cache
+    report, output, cache = build_report()
     if report.empty:
         return
     scored = report[report["evaluation_score"].notna()]
@@ -1620,8 +1625,10 @@ def evaluation_workspace():
                 avg = report[n].dropna()
                 col.metric("Average "+n, f"{avg.mean():.2%}" if len(avg) else "—")
             st.dataframe(pd.DataFrame([{n:report[n].sum() for n in ("tp","partial","fp","fn","ref","neutral")}]), hide_index=True)
-    with results_tab:
-        st.subheader("Testing Results")
+    @st.fragment(run_every=2)
+    def live_results_table():
+        report, _, _ = build_report()
+        st.subheader("Testing Results · Live")
         search = st.text_input("Search question / number", key="ev_search")
         status_filter = st.selectbox("Filter status", ["All","Pass","Not pass","Review required","Evaluation Error","Pending","Running","Skipped"], key="ev_filter")
         visible = report
@@ -1630,12 +1637,14 @@ def evaluation_workspace():
             visible = visible[mask]
         if status_filter != "All":
             visible = visible[(visible["evaluation_result"] == status_filter) | (visible["evaluation_status"] == status_filter)]
-        st.caption(f"Showing {len(visible)} / {len(report)} questions. Export includes all questions.")
+        st.caption(f"Showing {len(visible)} / {len(report)} questions. Updates every 2 seconds. Export includes all questions.")
         first = ["display_result","number","error_type","error_detail","retry_count","evaluation_score","precision","recall","f1_score","question","expected_answer","generated_answer"]
         ordered = first + [c for c in visible.columns if c not in first]
         colors = {"Pass":"#16803c","Not pass":"#dc2626","Error":"#dc2626","Review required":"#d97706","Running":"#2563eb","Pending":"#64748b","Skipped":"#64748b"}
         styled = visible[ordered].style.map(lambda v: "color: "+colors.get(v,"#d97706" if str(v).startswith(("Retrying","Waiting for Retry","Finalizing Error")) else "#64748b")+"; font-weight: bold", subset=["display_result"]).map(lambda v: "color: #dc2626" if v else "", subset=["error_type","error_detail"])
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config={"display_result":st.column_config.TextColumn("Evaluation Result", pinned=True),"number":st.column_config.TextColumn("No."),"error_type":"Error Type","error_detail":"Error Detail"})
+    with results_tab:
+        live_results_table()
     with cards_tab:
         if st.session_state.get("ev_inspect",0) not in range(len(output)):
             st.session_state["ev_inspect"] = 0
@@ -1647,61 +1656,69 @@ def evaluation_workspace():
         selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
         details = cache.get(fingerprint(records[selected]),{}).get("result",{})
         render_evaluation_card(output[selected],weights,names,details)
+    def build_export():
+        report, _, cache = build_report()
+        scored = report[report["evaluation_score"].notna()]
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            if original_eval_frame is not None and resume_eval:
+                merged = original_eval_frame.copy().astype(object)
+                valid_positions = [i for i in range(len(merged)) if str(merged.iloc[i][q]).strip()]
+                for name in report.columns:
+                    if name in ("question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status","number"):
+                        continue
+                    idx = find_column(list(merged.columns),(name,))
+                    if idx is None:
+                        merged[name] = ""
+                        idx = len(merged.columns)-1
+                    for row_idx,pos in enumerate(valid_positions):
+                        if row_idx not in imported_evaluations:
+                            merged.iat[pos,idx] = report.iloc[row_idx][name]
+                merged.to_excel(writer,sheet_name="Evaluation",index=False)
+            else:
+                report.to_excel(writer,sheet_name="Evaluation",index=False)
+            pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
+            for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
+                items = []
+                for idx,row in enumerate(records):
+                    if idx in imported_evaluations:
+                        continue
+                    process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
+                    items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
+                old_items = original_eval_sheets.get(title,pd.DataFrame())
+                if not old_items.empty and "number" in old_items:
+                    preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
+                    old_items = old_items[old_items["number"].astype(str).isin(preserved)]
+                else:
+                    old_items = pd.DataFrame()
+                pd.concat([old_items,pd.DataFrame(items)],ignore_index=True).to_excel(writer, sheet_name=title, index=False)
+            process_rows = [dict(number=row["number"],generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for idx,row in enumerate(records) if idx not in imported_evaluations]
+            previous_process = original_eval_sheets.get("Evaluation Process",pd.DataFrame())
+            if not previous_process.empty and "number" in previous_process:
+                preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
+                previous_process = previous_process[previous_process["number"].astype(str).isin(preserved)]
+            pd.concat([previous_process,pd.DataFrame(process_rows)],ignore_index=True).to_excel(writer,sheet_name="Evaluation Process",index=False)
+            report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
+            for old_name,old_frame in original_eval_sheets.items():
+                if old_name not in writer.book.sheetnames and old_name != "Summary":
+                    old_frame.to_excel(writer,sheet_name=old_name,index=False)
+            pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
+            for sheet in writer.book.worksheets:
+                for cells in sheet.iter_rows():
+                    for cell in cells:
+                        if isinstance(cell.value,str):
+                            cell.value = ILLEGAL_CHARACTERS_RE.sub("",cell.value)[:32767]
+                            cell.data_type = "s"
+        return buf.getvalue()
     with results_tab:
         if valid:
-            buf = io.BytesIO()
-            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                if original_eval_frame is not None and resume_eval:
-                    merged = original_eval_frame.copy().astype(object)
-                    valid_positions = [i for i in range(len(merged)) if str(merged.iloc[i][q]).strip()]
-                    for name in report.columns:
-                        if name in ("question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status","number"):
-                            continue
-                        idx = find_column(list(merged.columns),(name,))
-                        if idx is None:
-                            merged[name] = ""
-                            idx = len(merged.columns)-1
-                        for row_idx,pos in enumerate(valid_positions):
-                            if row_idx not in imported_evaluations:
-                                merged.iat[pos,idx] = report.iloc[row_idx][name]
-                    merged.to_excel(writer,sheet_name="Evaluation",index=False)
-                else:
-                    report.to_excel(writer,sheet_name="Evaluation",index=False)
-                pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
-                for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
-                    items = []
-                    for idx,row in enumerate(records):
-                        if idx in imported_evaluations:
-                            continue
-                        process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
-                        items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
-                    old_items = original_eval_sheets.get(title,pd.DataFrame())
-                    if not old_items.empty and "number" in old_items:
-                        preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
-                        old_items = old_items[old_items["number"].astype(str).isin(preserved)]
-                    else:
-                        old_items = pd.DataFrame()
-                    pd.concat([old_items,pd.DataFrame(items)],ignore_index=True).to_excel(writer, sheet_name=title, index=False)
-                process_rows = [dict(number=row["number"],generated_instructions=cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{}).get("generated_instructions","")) for idx,row in enumerate(records) if idx not in imported_evaluations]
-                previous_process = original_eval_sheets.get("Evaluation Process",pd.DataFrame())
-                if not previous_process.empty and "number" in previous_process:
-                    preserved = {str(records[idx]["number"]) for idx in imported_evaluations}
-                    previous_process = previous_process[previous_process["number"].astype(str).isin(preserved)]
-                pd.concat([previous_process,pd.DataFrame(process_rows)],ignore_index=True).to_excel(writer,sheet_name="Evaluation Process",index=False)
-                report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
-                for old_name,old_frame in original_eval_sheets.items():
-                    if old_name not in writer.book.sheetnames and old_name != "Summary":
-                        old_frame.to_excel(writer,sheet_name=old_name,index=False)
-                pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
-                for sheet in writer.book.worksheets:
-                    for cells in sheet.iter_rows():
-                        for cell in cells:
-                            if isinstance(cell.value,str):
-                                cell.value = ILLEGAL_CHARACTERS_RE.sub("",cell.value)[:32767]
-                                cell.data_type = "s"
-            st.download_button("Export evaluation Excel", buf.getvalue(), "evaluation_results.xlsx", key="ev_export")
-        st.caption("Adjust weights to recalculate cached judgments without another API call. Resume uses the current session cache; local checkpoint is saved for recovery.")
-
+            if st.button("Prepare latest evaluation Excel",key="ev_prepare_export"):
+                st.session_state["ev_prepared_export"] = build_export()
+                st.session_state["ev_prepared_export_id"] = str(worker.path)
+            if st.session_state.get("ev_prepared_export_id") == str(worker.path) and st.session_state.get("ev_prepared_export") is not None:
+                st.download_button("Download prepared Excel", st.session_state["ev_prepared_export"], "evaluation_results.xlsx", key="ev_export",on_click="ignore")
+            st.caption("Prepare latest Excel before downloading again to include newly completed questions.")
+        st.caption("Adjust weights to recalculate cached judgments without another API call. Local checkpoint is saved for recovery.")
 
     def auto_tick():
         # Run automatic evaluation from the small live fragment, not from a full UI rerun.
