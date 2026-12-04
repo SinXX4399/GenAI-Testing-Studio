@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.5")
+st.caption("Batch question testing · Local workspace · V2.2.6")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -725,7 +725,6 @@ if active:
         else:
             st.markdown("## 🐈")
 
-@st.fragment(run_every=1)
 def dashboard():
     job = st.session_state.get("job")
     if not job:
@@ -817,8 +816,7 @@ def dashboard():
         st.text(rows[selected].get("citations", ""))
     st.download_button("Export Excel", export(rows, job.source_columns, job.source_rows), "test_results.xlsx")
     st.caption("Local checkpoint: " + str(job.path))
-    if active and not job.thread.is_alive():
-        st.rerun()
+    st.caption("Use Refresh reports to update the detailed testing results.")
 
 # Independent evaluation workspace; generation results are never overwritten.
 def validate_hybrid(result, row):
@@ -1122,7 +1120,6 @@ class EvaluationWorker:
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
 
-@st.fragment(run_every=2)
 def evaluation_workspace():
     st.markdown("""
 
@@ -1153,7 +1150,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.5</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.6</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1315,18 +1312,17 @@ def evaluation_workspace():
                 st.caption("UTF-8 payload bytes: " + str(len(json.dumps(preview_payload,ensure_ascii=False,allow_nan=False).encode("utf-8"))))
         c1,c2,c3,c4 = st.columns(4)
         start_clicked = c1.button("Start / resume evaluation", disabled=not ready or busy or not pending, key="ev_start")
-        stop_clicked = c2.button("Stop after current", disabled=not busy, key="ev_stop")
+        stop_clicked = c2.button("Stop after current", disabled=False, key="ev_stop")
         retry_clicked = c3.button("Retry evaluation errors", disabled=not ready or busy or not errors, key="ev_retry")
         test_clicked = c4.button("Test one question", disabled=not ready or busy or not pending, key="ev_test")
         if stop_clicked:
             worker.paused = True
             worker.stop.set()
-        automatic = ready and not busy and not worker.paused and source == "Current testing results" and bool(pending) and (mode == "Automatic per answer" or (mode == "Automatic after batch" and not active and all(r["generation_status"] not in ("Pending","Running") for r in records)))
-        if start_clicked or retry_clicked or test_clicked or automatic:
+        if start_clicked or retry_clicked or test_clicked:
             work = errors if retry_clicked else pending[:1] if test_clicked else pending
             worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
-            st.rerun(scope="app")
-        st.subheader("Live Evaluation Dashboard")
+            st.info("Evaluation started. Live status is shown below; use Refresh reports to update detailed results.")
+        st.subheader("Evaluation Dashboard (report snapshot)")
         finished = [cache.get(fingerprint(row),{}) for row in eligible if fingerprint(row) not in imported_by_token and cache.get(fingerprint(row),{}).get("status") in ("Evaluated","Evaluation Error")]
         restored = [dict(status="Evaluation Error" if imported_by_token[fingerprint(row)][1] else "Evaluated") for row in eligible if fingerprint(row) in imported_by_token]
         completed_count = len(finished)+len(restored)
@@ -1556,6 +1552,85 @@ def evaluation_workspace():
         st.caption("Adjust weights to recalculate cached judgments without another API call. Resume uses the current session cache; local checkpoint is saved for recovery.")
 
 
+def auto_tick():
+        # Run automatic evaluation from the small live fragment, not from a full UI rerun.
+        if source != "Current testing results" or mode == "Manual" or worker.paused:
+            return
+        if worker.thread and worker.thread.is_alive():
+            return
+        if not valid or not key.strip() or not endpoint.startswith("https://") or (is_openai and not model):
+            return
+        current_job = st.session_state.get("job")
+        if current_job is not current:
+            return
+        fresh = current_job.snapshot()
+        if mode == "Automatic after batch" and ((current_job.thread and current_job.thread.is_alive()) or any(r["status"] in ("Pending","Running") for r in fresh)):
+            return
+        work = []
+        with worker.lock:
+            for i,r in enumerate(fresh,1):
+                if r["status"] not in ("Success","Review") or response_failure(r["answer"]):
+                    continue
+                original = current_job.source_rows[r["source_index"]]
+                row = dict(number=i,question=r["question"],expected_answer=str(original[expected] or ""),generated_answer=r["answer"],expected_reference=str(original[ref] or "") if ref is not None else "",generated_reference=r["references"] or r.get("source_documents",""),generation_status=r["status"])
+                if not row["expected_answer"].strip() or not row["generated_answer"].strip():
+                    continue
+                token = fingerprint(row)
+                if token not in worker.cache or worker.cache[token].get("status") == "Running":
+                    work.append((token,row))
+        if work:
+            worker.launch(work,engine,endpoint,key,timeout,response_mode,api_type,model,system_prompt,ev_policy)
+    return auto_tick
+
+@st.fragment(run_every=2)
+def live_status(auto_tick=None):
+    # Fixed component tree: no full app rerun, tables, charts or Excel generation.
+    if auto_tick is not None:
+        auto_tick()
+    j = st.session_state.get("job")
+    w = st.session_state.get("evaluation_worker")
+    test_status = "Idle"
+    test_detail = ""
+    test_time = 0.0
+    test_progress = 0.0
+    if j is not None:
+        with j.lock:
+            rows = list(j.rows)
+            done = sum(r["status"] in ("Success","Review","Fail","Error") for r in rows)
+            test_progress = done / len(rows) if rows else 0.0
+            test_status = f"{done}/{len(rows)} complete"
+            test_detail = j.failure or j.request_phase or ""
+            test_time = time.monotonic()-j.request_started if j.request_started is not None else 0.0
+    eval_status = "Idle"
+    eval_detail = ""
+    eval_time = 0.0
+    if w is not None:
+        with w.lock:
+            done = sum(e.get("status") == "Evaluated" for e in w.cache.values())
+            failed = sum(e.get("status") == "Evaluation Error" for e in w.cache.values())
+            eval_status = f"{done} evaluated · {failed} errors"
+            eval_detail = (f"Question {w.current} · " if w.current is not None else "") + (w.response_phase or "")
+            if w.critical_stop and w.error_streak:
+                eval_detail = "STOPPED: " + w.error_streak[-1][2]
+            eval_time = time.monotonic()-w.started if w.started is not None else 0.0
+    st.subheader("Live status · refreshes every 2 seconds")
+    left,right = st.columns(2)
+    with left:
+        st.metric("Testing",test_status)
+        st.progress(test_progress)
+        st.text(f"Current request: {test_time:.0f}s")
+        st.text(test_detail[:1000])
+    with right:
+        st.metric("Evaluation",eval_status)
+        st.text(f"Current request: {eval_time:.0f}s")
+        st.text(eval_detail[:1000])
+        if st.button("Stop live evaluation",key="ev_live_stop",disabled=not bool(w and w.thread and w.thread.is_alive())):
+            w.paused = True
+            w.stop.set()
+
+st.button("Refresh reports",key="refresh_reports",help="Refresh tables, configuration, charts and Excel exports without restarting jobs.")
 dashboard()
 with st.expander("AI Evaluation Studio", expanded=False):
-    evaluation_workspace()
+    auto_tick = evaluation_workspace()
+live_status(auto_tick)
+
