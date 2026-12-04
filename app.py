@@ -905,7 +905,76 @@ class EvaluationWorker:
 
 @st.fragment(run_every=2)
 def evaluation_workspace():
-    st.header("AI Evaluation Studio · V2.1.10")
+    st.markdown("""
+    <style>
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) {
+        background: #F3F4F6;
+        border-radius: 14px;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) > details {
+        border: 1px solid #D8D5E4;
+        border-radius: 14px;
+        overflow: hidden;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) > details > summary {
+        background: #EAE6F4;
+        color: #343047;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) div[data-testid="stExpanderDetails"] {
+        background: #F3F4F6;
+    }
+    .evaluation-studio-heading {
+        background: linear-gradient(110deg, #F1ECFA, #E5DDF6);
+        color: #292438;
+        padding: 20px 18px;
+        border-radius: 12px 12px 0 0;
+        font-size: 1.65rem;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="tab-list"] {
+        background: #EAE6F4;
+        padding: 8px 12px;
+        gap: 8px;
+        border-radius: 8px;
+        flex-wrap: wrap;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) button[role="tab"] {
+        color: #464052;
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-weight: 600;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) button[role="tab"][aria-selected="true"] {
+        background: #7954B3;
+        color: white;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-baseweb="tab-highlight"] {
+        background: transparent;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetric"] {
+        background: white;
+        border: 1px solid #DDD9E8;
+        border-radius: 12px;
+        padding: 16px;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stMetricValue"] {
+        color: #40305D;
+    }
+    div[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-testid="stVerticalBlockBorderWrapper"] {
+        background: white;
+        border-radius: 12px;
+    }
+    .evaluation-answer-heading {
+        background: #EEE9F8;
+        color: #40305D;
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-weight: 600;
+    }
+    </style>
+    <div class="evaluation-studio-heading">AI Evaluation Studio · V2.1.10</div>
+    """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
         with existing_worker.lock:
@@ -1150,10 +1219,14 @@ def evaluation_workspace():
         if card["review_required"]:
             st.warning("Human review required")
         left,right = st.columns(2)
-        left.markdown("**Expected answer**")
-        left.write(output[selected]["expected_answer"])
-        right.markdown("**Generated answer**")
-        right.write(output[selected]["generated_answer"])
+        with left:
+            with st.container(border=True):
+                st.markdown('<div class="evaluation-answer-heading">Expected answer</div>', unsafe_allow_html=True)
+                st.write(output[selected]["expected_answer"])
+        with right:
+            with st.container(border=True):
+                st.markdown('<div class="evaluation-answer-heading">Generated answer</div>', unsafe_allow_html=True)
+                st.write(output[selected]["generated_answer"])
         st.write(output[selected]["evaluation_reason"])
         st.markdown("**Missing points**")
         st.write(card["missing_points"] or "—")
