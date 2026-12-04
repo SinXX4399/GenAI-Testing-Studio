@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.3")
+st.caption("Batch question testing · Local workspace · V2.3.4")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -1264,6 +1264,98 @@ def render_reference_comparison(card):
     st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True,column_config={"Expected URL":st.column_config.LinkColumn("Expected URL"),"Generated URL":st.column_config.LinkColumn("Generated URL")})
     st.caption("Unique literal URLs compared locally. Extra does not mean invalid. No link verification or score changes.")
 
+def build_card_pdf(cards, weights):
+    # Local Chromium printing supports Thai shaping and paginated HTML.
+    from playwright.sync_api import sync_playwright
+    from html import escape
+    from math import pi
+    def esc(v):
+        return escape(card_text(v),quote=True)
+    def percent(v, scale=1):
+        n = card_number(v)
+        return f"{n*scale:.2f}%" if n is not None else "N/A"
+    def section(title, value):
+        return f"<h3>{escape(title)}</h3><div class='text'>{esc(value)}</div>"
+    def table(rows, fields):
+        if not rows:
+            return "<p>N/A</p>"
+        return "<table><thead><tr>"+"".join(f"<th>{escape(f)}</th>" for f in fields)+"</tr></thead><tbody>"+"".join("<tr>"+"".join(f"<td>{esc(row.get(f))}</td>" for f in fields)+"</tr>" for row in rows)+"</tbody></table>"
+    logo = Path(__file__).with_name("softnix-logo.png")
+    brand = "<strong>Softnix · GenAI Testing Studio</strong>"
+    if logo.is_file():
+        brand = "<img class='logo' src='data:image/png;base64,"+base64.b64encode(logo.read_bytes()).decode("ascii")+"'>"+brand
+    html = ["""<!doctype html><html><head><meta charset="utf-8"><style>
+    @page {size:A4;margin:15mm 13mm} *{box-sizing:border-box} body{font-family:'Noto Sans Thai','Leelawadee UI','Tahoma','Arial',sans-serif;font-size:11pt;color:#302841;line-height:1.55;margin:0} h1{font-size:22pt;margin:12px 0} h2{font-size:15pt;color:#66518f;margin:20px 0 8px} h3{font-size:11pt;color:#66518f;margin:12px 0 4px} .brand{display:flex;align-items:center;gap:12px;color:#66518f;border-bottom:2px solid #ddd2ed;padding-bottom:10px}.logo{max-width:105px;max-height:40px}.card+.card{break-before:page}.metrics{display:flex;gap:8px;break-inside:avoid}.metric{flex:1;background:#f1edf8;border-radius:8px;padding:10px}.metric b{display:block;font-size:17pt;color:#66518f}.charts{display:flex;gap:16px;break-inside:avoid}.chart{flex:1;border:1px solid #ddd2ed;padding:10px;border-radius:8px;min-width:0}.bar{height:9px;background:#eee9f8;border-radius:4px;overflow:hidden}.bar span{display:block;height:100%;background:#a18acb}.text,td{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word} .text{border:1px solid #e7e2ef;padding:9px;border-radius:6px} table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:9pt}th,td{border:1px solid #ddd2ed;padding:5px;vertical-align:top}th{background:#f1edf8;text-align:left}thead{display:table-header-group}tr{break-inside:avoid}h2,h3{break-after:avoid}.muted{color:#746b82;font-size:9pt}.status{font-weight:bold;color:#66518f}svg{display:block;margin:auto} .legend{font-size:9pt} </style></head><body>"""]
+    labels = ["TP","PARTIAL","FP","FN","REF","NEUTRAL"]
+    colors = ["#45AA80","#E8BB53","#DF6B79","#EB975C","#779BD8","#A5A5B4"]
+    for card, details in cards:
+        html.append("<article class='card'><div class='brand'>"+brand+"</div><h1>Question Report Card — No. "+esc(card.get("number"))+"</h1><p class='status'>"+esc(card.get("display_result"))+"</p>")
+        html.append("<div class='metrics'>"+"".join(f"<div class='metric'>{label}<b>{percent(card.get(key),scale)}</b></div>" for label,key,scale in (("Overall Score","evaluation_score",1),("Precision","precision",100),("Recall","recall",100),("F1 Score","f1_score",100)))+"</div>")
+        html.append("<h2>Evaluation charts</h2><div class='charts'><div class='chart'><strong>Key Point Distribution</strong>")
+        counts = [card_number(card.get(k.lower())) for k in labels]
+        if all(v is not None and v>=0 for v in counts) and sum(counts)>0:
+            total = sum(counts)
+            circumference = 2*pi*54
+            offset = 0
+            html.append("<svg width='160' height='145' viewBox='0 0 160 145'>")
+            for n,c in zip(counts,colors):
+                length = n/total*circumference
+                if n:
+                    html.append(f"<circle cx='80' cy='72' r='54' fill='none' stroke='{c}' stroke-width='22' stroke-dasharray='{length} {circumference-length}' stroke-dashoffset='{-offset}' transform='rotate(-90 80 72)'/>")
+                offset += length
+            html.append(f"<text x='80' y='79' text-anchor='middle' font-size='24'>{int(total)}</text></svg><div class='legend'>")
+            html.append(" · ".join(f"<span style='color:{c}'>&#9632;</span> {k}: {int(n)}" for k,n,c in zip(labels,counts,colors))+"</div>")
+        else:
+            html.append("<p>N/A</p>")
+        html.append("</div><div class='chart'><strong>Quality Assessment</strong>")
+        for name,weight in weights.items():
+            n = card_number(card.get(name))
+            html.append(f"<div>{escape(name.replace('_',' ').title())} — {percent(n)} <span class='muted'>(Weight {weight}%)</span></div><div class='bar'><span style='width:{max(0,min(100,n or 0))}%'></span></div>")
+        html.append("</div></div><h2>Question &amp; Answer Comparison</h2>")
+        for title,key in (("Question","question"),("Expected Answer","expected_answer"),("Generated Answer","generated_answer")):
+            html.append(section(title,card.get(key)))
+        html.append("<h2>Reference Comparison — "+percent(card.get("reference_accuracy"))+"</h2>")
+        for title,key in (("Expected Reference","expected_reference"),("Generated Reference","generated_reference")):
+            html.append(section(title,card.get(key)))
+        expected,generated = reference_urls(card.get("expected_reference")),reference_urls(card.get("generated_reference"))
+        if expected:
+            m = sorted(expected.keys() & generated.keys())
+            missing = sorted(expected.keys()-generated.keys())
+            extra = sorted(generated.keys()-expected.keys())
+            p = len(m)/len(generated) if generated else 0
+            recall = len(m)/len(expected)
+            f1 = 2*p*recall/(p+recall) if p+recall else 0
+            html.append(f"<h3>URL Matching</h3><p>Matched: {len(m)} · Missing: {len(missing)} · Extra: {len(extra)}<br>Precision: {p:.2%} · Recall: {recall:.2%} · F1: {f1:.2%}</p>")
+            rows = [{"Expected URL":expected[k],"Generated URL":generated[k],"Result":"Matched"} for k in m]
+            rows += [{"Expected URL":expected[k],"Generated URL":"","Result":"Missing"} for k in missing]
+            rows += [{"Expected URL":"","Generated URL":generated[k],"Result":"Extra"} for k in extra]
+            html.append(table(rows,["Expected URL","Generated URL","Result"]))
+        else:
+            html.append("<p class='muted'>URL comparison: N/A — no expected URLs.</p>")
+        html.append("<h2>Evaluation Summary</h2>")
+        for title,key in (("Summary","summary"),("Reason","evaluation_reason"),("Missing Points","missing_points"),("Incorrect / Unverified Points","incorrect_points"),("Critical Mismatch","critical_mismatch"),("Human Review","review_required"),("Precision Reason","precision_reason"),("Recall Reason","recall_reason"),("F1 Reason","f1_reason")):
+            html.append(section(title,card.get(key)))
+        process = details.get("evaluation_process") or {}
+        html.append("<h2>Detailed Key Point Analysis</h2>")
+        for key,title,fields in (("ground_truth_key_points","Ground Truth Key Points",["id","text"]),("ai_key_points","AI Key Points",["id","text"]),("point_by_point_analysis","Point-by-Point Analysis",["gt_id","ai_id","classification","reason"])):
+            html.append("<h3>"+title+"</h3>"+table(process.get(key,[]),fields))
+        if card_value(card.get("error_detail")):
+            html.append(section("Error Detail",card.get("error_detail")))
+        if card_value(card.get("retry_history")) and card.get("retry_history")!="[]":
+            html.append(section("Retry History",card.get("retry_history")))
+        html.append("</article>")
+    html.append("</body></html>")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.route("**/*",lambda route: route.abort())
+            page.set_content("".join(html),wait_until="load")
+            page.evaluate("document.fonts.ready")
+            return page.pdf(format="A4",print_background=True,prefer_css_page_size=True,display_header_footer=True,header_template="<span></span>",footer_template="<div style='font-size:9px;width:100%;text-align:center;color:#777'><span class='pageNumber'></span> / <span class='totalPages'></span></div>")
+        finally:
+            browser.close()
+
 def render_evaluation_card(card, weights, names, details):
     import altair as alt
     st.subheader("Question Report Card — No. "+card_text(card.get("number")))
@@ -1383,7 +1475,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.3</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.4</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1663,6 +1755,28 @@ def evaluation_workspace():
         nxt.button("Next", key="ev_next", on_click=move_card, args=(1,), disabled=st.session_state.get("ev_inspect",0)==len(output)-1)
         selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
         details = cache.get(fingerprint(records[selected]),{}).get("result",{})
+        with st.expander("Export Report Cards (PDF)",expanded=True):
+            pdf_mode = st.selectbox("Export scope",["Current card","All evaluated cards","Selected cards","By result"],key="ev_pdf_mode")
+            pdf_indices = [selected]
+            if pdf_mode == "All evaluated cards":
+                pdf_indices = [i for i,c in enumerate(output) if c.get("evaluation_status") == "Evaluated"]
+            elif pdf_mode == "Selected cards":
+                pdf_indices = st.multiselect("Select questions",range(len(output)),format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:70],key="ev_pdf_selected")
+            elif pdf_mode == "By result":
+                verdicts = st.multiselect("Results",["Pass","Not pass","Review required","Error"],default=["Pass"],key="ev_pdf_verdicts")
+                pdf_indices = [i for i,c in enumerate(output) if c.get("display_result") in verdicts]
+            st.caption(f"{len(pdf_indices)} card(s) · A4 PDF · local processing")
+            from importlib.util import find_spec
+            if find_spec("playwright") is None:
+                st.warning("Install PDF support: pip install playwright; python -m playwright install chromium")
+            elif pdf_indices:
+                def export_cards_pdf():
+                    _, latest, fresh_cache = build_report()
+                    cards = [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in pdf_indices]
+                    return build_card_pdf(cards,weights)
+                st.download_button("Export PDF",data=export_cards_pdf,file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
+            else:
+                st.info("No matching cards to export.")
         render_evaluation_card(output[selected],weights,names,details)
     def build_export():
         report, _, cache = build_report()
