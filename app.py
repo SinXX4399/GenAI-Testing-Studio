@@ -615,7 +615,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.3")
+st.caption("Batch question testing · Local workspace · V2.2.4")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -885,8 +885,10 @@ INPUT:
 """ + json.dumps(row, ensure_ascii=False)
     if repair_note:
         prompt += "\\nPrevious attempt failed validation. Return a fresh complete JSON object and correct this validation issue: " + repair_note
-    streaming = response_mode == "streaming"
     is_openai = api_type == "OpenAI Compatible API"
+    if not is_openai:
+        response_mode = "streaming"
+    streaming = response_mode == "streaming"
     if is_openai:
         payload = {"model":model,"messages":openai_messages(prompt,system_prompt),"stream":streaming}
     else:
@@ -896,7 +898,13 @@ INPUT:
             field: "" if row.get(field) is None else str(row[field])
             for field in fields
         }
-        payload = {"inputs":structured_inputs,"citation":True,"response_mode":response_mode}
+        # Match the successful Playground completion request exactly.
+        # Normalize only the outgoing copy; keep the original row for scoring.
+        for field in ("expected_reference","generated_reference"):
+            if not structured_inputs[field].strip():
+                structured_inputs[field] = "ไม่มี"
+        structured_inputs["generation_status"] = "running"
+        payload = {"inputs":structured_inputs,"response_mode":response_mode}
     request_url = openai_endpoint(endpoint) if is_openai else endpoint.strip().rstrip("/")
     if not is_openai and request_url.endswith("/chat-messages"):
         request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
@@ -1013,6 +1021,8 @@ class EvaluationWorker:
 
     def launch(self, work, engine, endpoint, key, timeout, response_mode="blocking", api_type="Softnix Default API", model="", system_prompt="", policy=None):
         policy = policy or dict(max_retries=2,delay=5,backoff=True,repair=True)
+        if api_type != "OpenAI Compatible API":
+            response_mode = "streaming"
         if self.thread and self.thread.is_alive():
             return
         self.stop.clear()
@@ -1058,7 +1068,7 @@ class EvaluationWorker:
                             if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
                                 repairs += 1
                                 repair_note = detail
-                            fallback = wait is not None and actual_mode == "streaming" and (kind in ("Interrupted Stream","Streaming Error") or isinstance(exc,EvaluationJSONError) and exc.stage == "Streaming event JSON")
+                            fallback = api_type == "OpenAI Compatible API" and wait is not None and actual_mode == "streaming" and (kind in ("Interrupted Stream","Streaming Error") or isinstance(exc,EvaluationJSONError) and exc.stage == "Streaming event JSON")
                             next_mode = "blocking" if fallback else actual_mode
                             history.append(dict(attempt=attempt+1,error_type=kind,error=detail,retry_in=wait,response_mode=actual_mode,next_response_mode=next_mode,**retry_diagnostics(exc)))
                             entry = dict(status="Evaluation Error",error_type=kind,error=detail)
@@ -1138,7 +1148,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.3</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.4</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1186,7 +1196,11 @@ def evaluation_workspace():
                     if not model:
                         st.caption("Enter a Model ID to enable evaluation.")
                 timeout = st.number_input("Evaluator timeout (seconds)", 5, 600, 300, key="ev_timeout")
-                response_mode = st.radio("Evaluator response mode", ["streaming", "blocking"], format_func=lambda v: "Streaming (recommended)" if v == "streaming" else "Blocking", key="ev_response_mode")
+                if is_openai:
+                    response_mode = st.radio("Evaluator response mode", ["streaming", "blocking"], format_func=lambda v: "Streaming (recommended)" if v == "streaming" else "Blocking", key="ev_response_mode")
+                else:
+                    response_mode = "streaming"
+                    st.caption("Evaluator response mode: Streaming (Playground-compatible)")
                 st.caption("Streaming requires incremental server responses; gateway timeouts can still occur before the first event.")
         with execution_col:
             with st.container(border=True):
