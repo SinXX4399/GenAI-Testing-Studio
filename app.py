@@ -1195,12 +1195,14 @@ def evaluation_workspace():
             worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
             st.rerun(scope="app")
         st.subheader("Live Evaluation Dashboard")
-        finished = [cache.get(fingerprint(row),{}) for row in eligible if cache.get(fingerprint(row),{}).get("status") in ("Evaluated","Evaluation Error")]
-        running_count = sum(cache.get(fingerprint(row),{}).get("status") == "Running" for row in eligible)
+        finished = [cache.get(fingerprint(row),{}) for row in eligible if fingerprint(row) not in imported_by_token and cache.get(fingerprint(row),{}).get("status") in ("Evaluated","Evaluation Error")]
+        restored = [dict(status="Evaluation Error" if imported_by_token[fingerprint(row)][1] else "Evaluated") for row in eligible if fingerprint(row) in imported_by_token]
+        completed_count = len(finished)+len(restored)
+        running_count = sum(fingerprint(row) not in imported_by_token and cache.get(fingerprint(row),{}).get("status") == "Running" for row in eligible)
         cols = st.columns(5)
-        for col,label,value in zip(cols,("Eligible","Evaluated","Pending","Running","Errors"),(len(eligible),sum(x.get("status")=="Evaluated" for x in finished),max(0,len(eligible)-len(finished)-running_count),running_count,len(errors))):
+        for col,label,value in zip(cols,("Eligible","Evaluated","Pending","Running","Errors"),(len(eligible),sum(x.get("status")=="Evaluated" for x in finished+restored),max(0,len(eligible)-completed_count-running_count),running_count,len(errors)+sum(x["status"]=="Evaluation Error" for x in restored))):
             col.metric(label,value)
-        st.progress(len(finished)/len(eligible) if eligible else 0.0)
+        st.progress(completed_count/len(eligible) if eligible else 0.0)
         t1,t2,t3 = st.columns(3)
         t1.metric("Total elapsed", f"{int(elapsed)//3600:02d}:{int(elapsed)//60%60:02d}:{int(elapsed)%60:02d}")
         t2.metric("Average / request", f"{sum(x.get('seconds',0) for x in finished)/len(finished):.2f} s" if finished else "—")
@@ -1318,7 +1320,7 @@ def evaluation_workspace():
         selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
         st.subheader("Question Report Card — No. "+str(output[selected]["number"]))
         card = output[selected]
-        if card.get("retry_history") not in (None,"[]"):
+        if card.get("retry_history") and card.get("retry_history") != "[]":
             st.markdown("**Retry history**")
             st.dataframe(pd.DataFrame(json.loads(card["retry_history"])),hide_index=True)
         st.write(card["question"])
@@ -1330,8 +1332,8 @@ def evaluation_workspace():
         metrics = st.columns(4)
         for col,n in zip(metrics,("evaluation_score","precision","recall","f1_score")):
             value = card.get(n)
-            col.metric(n.replace("_"," ").title(), f"{value*(1 if n == 'evaluation_score' else 100):.2f}%" if value is not None else "—")
-        if card.get("tp") is not None:
+            col.metric(n.replace("_"," ").title(), f"{value*(1 if n == 'evaluation_score' else 100):.2f}%" if value is not None and pd.notna(value) else "—")
+        if card.get("tp") is not None and pd.notna(card.get("tp")):
             for col,n in zip(st.columns(6),("tp","partial","fp","fn","ref","neutral")):
                 col.metric(n.upper(),card[n])
         if card["critical_mismatch"]:
@@ -1389,7 +1391,9 @@ def evaluation_workspace():
                 pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
                 for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
                     items = []
-                    for row in records:
+                    for idx,row in enumerate(records):
+                        if idx in imported_evaluations:
+                            continue
                         process = cache.get(fingerprint(row),{}).get("result",{}).get("evaluation_process",{})
                         items.extend(dict(number=row["number"], **item) for item in process.get(field,[]))
                     old_items = original_eval_sheets.get(title,pd.DataFrame())
@@ -1406,6 +1410,9 @@ def evaluation_workspace():
                     previous_process = previous_process[previous_process["number"].astype(str).isin(preserved)]
                 pd.concat([previous_process,pd.DataFrame(process_rows)],ignore_index=True).to_excel(writer,sheet_name="Evaluation Process",index=False)
                 report[["number","precision_reason","recall_reason","f1_reason","summary"]].to_excel(writer, sheet_name="Evaluation Reasons", index=False)
+                for old_name,old_frame in original_eval_sheets.items():
+                    if old_name not in writer.book.sheetnames and old_name != "Summary":
+                        old_frame.to_excel(writer,sheet_name=old_name,index=False)
                 pd.DataFrame([dict(evaluated=len(scored), average_score=scored["evaluation_score"].mean(), pass_count=int((scored["evaluation_result"]=="Pass").sum()))]).to_excel(writer, sheet_name="Summary", index=False)
                 for sheet in writer.book.worksheets:
                     for cells in sheet.iter_rows():
