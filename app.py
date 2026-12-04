@@ -540,7 +540,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.2.0")
+st.caption("Batch question testing · Local workspace · V2.2.1")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -812,7 +812,24 @@ INPUT:
         prompt += "\\nPrevious attempt failed validation. Return a fresh complete JSON object and correct this validation issue: " + repair_note
     streaming = response_mode == "streaming"
     is_openai = api_type == "OpenAI Compatible API"
-    payload = {"model":model,"messages":openai_messages(prompt,system_prompt),"stream":streaming} if is_openai else {"identity_key":"testing-studio-evaluator","inputs":{},"files":[],"query":prompt,"conversation_id":"","citation":False,"response_mode":response_mode}
+    if is_openai:
+        payload = {"model":model,"messages":openai_messages(prompt,system_prompt),"stream":streaming}
+    else:
+        fields = ("number","question","expected_answer","generated_answer",
+                  "expected_reference","generated_reference","generation_status")
+        structured_inputs = {
+            field: "" if row.get(field) is None else str(row[field])
+            for field in fields
+        }
+        query = "Evaluate the provided inputs. Return valid JSON only."
+        if engine != "Hybrid NLG":
+            query += " Return the five independent quality scores from 0 to 100 and the required flags, reason and point arrays."
+        if repair_note:
+            # Do not interpolate raw validation errors or data into a server template.
+            query += " The previous output failed validation. Return a fresh complete JSON object with all required fields and valid escaped strings."
+        payload = {"identity_key":"testing-studio-evaluator","inputs":structured_inputs,
+                   "files":[],"query":query,"conversation_id":"","citation":False,
+                   "response_mode":response_mode}
     request_url = openai_endpoint(endpoint) if is_openai else endpoint
     with requests.post(request_url, headers={"Authorization":"Bearer "+key}, json=payload, timeout=timeout, stream=streaming, allow_redirects=False) as response:
         if response.status_code != 200:
@@ -1039,7 +1056,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.0</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.2.1</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1074,6 +1091,8 @@ def evaluation_workspace():
                 st.markdown("**Evaluator connection**")
                 api_type = st.radio("Evaluator API type", ["Softnix Default API","OpenAI Compatible API"],key="ev_api_type")
                 is_openai = api_type == "OpenAI Compatible API"
+                if not is_openai:
+                    st.caption("Structured Inputs Mode · 7 evaluator fields sent directly through inputs.")
                 endpoint = st.text_input("Evaluator base URL / endpoint" if is_openai else "Evaluator endpoint", "https://genai.softnix.ai/external/openai" if is_openai else "https://genai.softnix.ai/external/api/chat-messages", key="ev_url_openai" if is_openai else "ev_url")
                 key = st.text_input("Evaluator API key", type="password", key="ev_key_openai" if is_openai else "ev_key")
                 model = model_picker(endpoint,key,"ev_openai") if is_openai else ""
