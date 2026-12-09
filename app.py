@@ -434,7 +434,7 @@ def export(rows, source_columns=None, source_rows=None):
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        references = "\n".join(dict.fromkeys(line for field in ("references", "source_documents") for line in (row.get(field) or "").splitlines() if line.strip()))
+        references = row.get("references") or ""
         reason = row.get("error") or ""
         error_type = row.get("error_type") or ""
         if row.get("status") in ("Error", "Fail") and error_type and error_type.casefold() not in reason.casefold():
@@ -639,7 +639,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V2.3.6")
+st.caption("Batch question testing · Local workspace · V2.3.7")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
@@ -1592,7 +1592,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.6</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.7</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1668,7 +1668,7 @@ def evaluation_workspace():
             ref = st.selectbox("Expected reference column", [None]+list(range(len(columns))), format_func=lambda i: "None" if i is None else columns[i], key="ev_ref")
             for i,row in enumerate(current.snapshot(),1):
                 original = current.source_rows[row["source_index"]]
-                records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row["references"] or row.get("source_documents",""), generation_status="Error" if row["status"] in ("Success", "Review", "Fail") and response_failure(row["answer"]) else row["status"]))
+                records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row.get("references") or "", generation_status="Error" if row["status"] in ("Success", "Review", "Fail") and response_failure(row["answer"]) else row["status"]))
         else:
             file = st.file_uploader("Upload evaluated answers workbook", type=["xlsx"], key="ev_file")
             if not file:
@@ -1974,7 +1974,7 @@ def evaluation_workspace():
                 if r["status"] not in ("Success","Review") or response_failure(r["answer"]):
                     continue
                 original = current_job.source_rows[r["source_index"]]
-                row = dict(number=i,question=r["question"],expected_answer=str(original[expected] or ""),generated_answer=r["answer"],expected_reference=str(original[ref] or "") if ref is not None else "",generated_reference=r["references"] or r.get("source_documents",""),generation_status=r["status"])
+                row = dict(number=i,question=r["question"],expected_answer=str(original[expected] or ""),generated_answer=r["answer"],expected_reference=str(original[ref] or "") if ref is not None else "",generated_reference=r.get("references") or "",generation_status=r["status"])
                 if not row["expected_answer"].strip() or not row["generated_answer"].strip():
                     continue
                 token = fingerprint(row)
