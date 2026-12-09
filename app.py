@@ -198,7 +198,7 @@ def export(rows, source_columns=None, source_rows=None):
     originals = source_rows if source_rows is not None else [[r["question"]] for r in rows]
     for i, original in enumerate(originals, 2):
         row = by_source.get(i - 2, {})
-        references = "\n".join(dict.fromkeys(line for field in ("references", "source_documents") for line in (row.get(field) or "").splitlines() if line.strip()))
+        references = row.get("references") or ""
         reason = row.get("error") or ""
         error_type = row.get("error_type") or ""
         if row.get("status") in ("Error", "Fail") and error_type and error_type.casefold() not in reason.casefold():
@@ -371,7 +371,7 @@ if logo.exists():
 else:
     st.caption("SOFTNIX")
 st.title("GenAI Testing Studio")
-st.caption("Batch question testing · Local workspace · V1.8.8")
+st.caption("Batch question testing · Local workspace · V1.8.9")
 job = st.session_state.get("job")
 active = bool(job and job.thread and job.thread.is_alive())
 with st.sidebar:
