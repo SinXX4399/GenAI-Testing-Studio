@@ -40,7 +40,7 @@ def render_cards(output, cache, fingerprint, records, build_report, weights, nam
             pdf_col,xlsx_col = st.columns(2)
             pdf_col.download_button("Export PDF",data=lambda: build_card_pdf(selected_export_cards(),weights,compact=compact),file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
             xlsx_col.download_button("Export Excel",data=lambda: cards_excel(selected_export_cards(),weights),file_name="evaluation_report_cards.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="ev_cards_excel",on_click="ignore")
-            st.caption("PDF uses installed Edge/Chrome when available; Playwright is an optional fallback.")
+            st.caption("Compact PDF renders directly in Python when a local Thai font is available. Detailed PDF uses Edge/Chrome or Playwright.")
         else:
             st.info("No matching cards to export.")
     render_evaluation_card(output[selected],weights,names,details)

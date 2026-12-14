@@ -106,6 +106,10 @@ def build_card_pdf(cards, weights, compact=False):
         cards = list(cards)
         if not cards:
             raise ValueError("No cards selected for PDF export.")
+        from studio.reports.native_pdf import find_thai_font, render_compact_pdf
+        font = find_thai_font()
+        if font:
+            return render_compact_pdf(cards, weights, font)
         data = print_report_html(build_compact_card_html(cards, weights), timeout=max(180, len(cards)*2))
         return verify_page_count(data, len(cards))
     # Installed Edge/Chrome or optional Playwright renders Thai and paginated HTML.
