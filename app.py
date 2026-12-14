@@ -1407,9 +1407,187 @@ def render_reference_comparison(card):
     st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True,column_config={"Expected URL":st.column_config.LinkColumn("Expected URL"),"Generated URL":st.column_config.LinkColumn("Generated URL")})
     st.caption("Unique literal URLs compared locally. Extra does not mean invalid. No link verification or score changes.")
 
+def local_pdf_browser():
+    import os
+    import shutil
+    candidates = []
+    for root in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")):
+        if root:
+            candidates.extend([Path(root)/"Microsoft/Edge/Application/msedge.exe", Path(root)/"Google/Chrome/Application/chrome.exe"])
+    for command in ("msedge", "microsoft-edge", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(command)
+        if found:
+            candidates.append(Path(found))
+    candidates.extend([Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"), Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")])
+    return next((str(p) for p in candidates if p.is_file()), None)
+
+def print_report_html(html):
+    """Render self-contained local HTML without requiring Playwright on Windows."""
+    import tempfile
+    import subprocess
+    browser = local_pdf_browser()
+    errors = []
+    if browser:
+        with tempfile.TemporaryDirectory(prefix="genai_report_") as tmp:
+            root = Path(tmp)
+            src, dest = root/"report.html", root/"report.pdf"
+            src.write_text(html.replace("<head>", "<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:\">",1), encoding="utf-8")
+            try:
+                proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--no-pdf-header-footer", "--user-data-dir="+str(root/"profile"), "--print-to-pdf="+str(dest), src.as_uri()], capture_output=True, timeout=180, check=False)
+                if dest.is_file():
+                    data = dest.read_bytes()
+                    if data.startswith(b"%PDF"):
+                        return data
+                errors.append("Installed browser did not produce a PDF (exit code "+str(proc.returncode)+").")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(type(exc).__name__)
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            instance = pw.chromium.launch()
+            try:
+                page = instance.new_page()
+                page.route("**/*", lambda route: route.abort())
+                page.set_content(html, wait_until="load")
+                page.evaluate("document.fonts.ready")
+                return page.pdf(format="A4", print_background=True, prefer_css_page_size=True)
+            finally:
+                instance.close()
+    except Exception as exc:
+        raise RuntimeError("PDF export requires an installed Microsoft Edge or Google Chrome, or Playwright with Chromium. " + " ".join(errors) + " " + type(exc).__name__) from exc
+
+def dashboard_export_data(report, scope="All evaluated questions", smooth=False):
+    metrics = ("precision","recall","f1_score")
+    evaluated = report[report["evaluation_status"]=="Evaluated"].copy()
+    scores = pd.to_numeric(evaluated["evaluation_score"], errors="coerce").dropna()
+    summary = {"Total questions":len(report), "Evaluated":len(evaluated), "Average score (%)":float(scores.mean()) if len(scores) else None,
+               "Pass rate (%)":float((evaluated.loc[scores.index,"evaluation_result"]=="Pass").mean()*100) if len(scores) else None}
+    for label in ("Pass","Not pass","Review required"):
+        summary[label] = int((evaluated["evaluation_result"]==label).sum())
+    summary["Evaluation errors"] = int((report["evaluation_status"]=="Evaluation Error").sum())
+    summary["Pending"] = int((report["evaluation_status"]=="Pending").sum())
+    for field in metrics:
+        values = pd.to_numeric(evaluated[field],errors="coerce").dropna()
+        summary["Average "+field+" (%)"] = float(values.mean()*100) if len(values) else None
+    trend = evaluated[["number",*metrics]].copy()
+    for field in metrics:
+        trend[field] = pd.to_numeric(trend[field],errors="coerce")*100
+    trend = trend.dropna(subset=list(metrics))
+    trend["_sort"] = pd.to_numeric(trend["number"],errors="coerce")
+    trend = trend.sort_values("_sort",kind="stable",na_position="last").drop(columns="_sort")
+    if smooth:
+        trend[list(metrics)] = trend[list(metrics)].rolling(10,min_periods=1).mean()
+    if scope == "Latest 100 questions":
+        trend = trend.tail(100)
+    return summary, trend
+
+def dashboard_pdf(report, engine, include_reference, threshold, scope, smooth, weights):
+    from html import escape
+    summary, trend = dashboard_export_data(report,scope,smooth)
+    def display(value):
+        return "N/A" if value is None else f"{value:.2f}" if isinstance(value,float) else str(value)
+    def chart(field,label,color):
+        if trend.empty:
+            return "<h2>"+label+"</h2><p>No evaluated metric data.</p>"
+        n=len(trend)
+        xs=[48+640*i/max(1,n-1) for i in range(n)]
+        ys=[170-140*max(0,min(100,float(v)))/100 for v in trend[field]]
+        parts=['<section><h2>'+label+' Trend</h2><svg viewBox="0 0 720 210" width="100%" xmlns="http://www.w3.org/2000/svg">']
+        for value in (0,25,50,75,100):
+            y=170-1.4*value
+            parts.append(f'<line x1="48" x2="688" y1="{y}" y2="{y}" stroke="#ddd"/><text x="42" y="{y+4}" text-anchor="end" font-size="11">{value}%</text>')
+        points=" ".join(f"{x:.2f},{y:.2f}" for x,y in zip(xs,ys))
+        parts.append(f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="2"/>')
+        if n<=100:
+            parts.extend(f'<circle cx="{x}" cy="{y}" r="2" fill="{color}"/>' for x,y in zip(xs,ys))
+        for i in sorted(set(round(j*(n-1)/min(8,max(1,n-1))) for j in range(min(8,max(1,n-1))+1))):
+            parts.append(f'<text x="{xs[i]}" y="188" text-anchor="middle" font-size="10">{escape(str(trend.iloc[i]["number"]))}</text>')
+        parts.append('<text x="360" y="205" text-anchor="middle" font-size="11">Question No.</text></svg></section>')
+        return "".join(parts)
+    html=['<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A4;margin:14mm}body{font-family:"Leelawadee UI",Tahoma,Arial,sans-serif;color:#302841;font-size:11pt}h1,h2{color:#66518f}h2{font-size:14pt}table{border-collapse:collapse;width:100%}td,th{padding:6px;border:1px solid #ded5ec;text-align:left}th{background:#f1edf8}section{break-inside:avoid;border:1px solid #ded5ec;padding:8px;margin:10px 0} .kpi{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.kpi div{background:#f1edf8;padding:10px;border-radius:6px}.kpi b{display:block;font-size:18pt}</style></head><body>']
+    html.append("<h1>Evaluation Overview Dashboard</h1><p>Softnix GenAI Testing Studio · "+escape(engine)+" · "+escape(datetime.now().strftime("%Y-%m-%d %H:%M"))+"</p>")
+    html.append("<p>Reference: "+("Enabled" if include_reference else "Disabled")+" · Passing score: "+str(threshold)+"% · "+escape(scope)+" · "+("Moving average (10)" if smooth else "Individual scores")+"</p>")
+    html.append('<div class="kpi">'+''.join(f'<div>{escape(k)}<b>{escape(display(v))}</b></div>' for k,v in summary.items())+'</div>')
+    evaluated=report[report["evaluation_status"]=="Evaluated"]
+    if engine!="Key Point F1":
+        html.append("<h2>Quality Assessment</h2><table><tr><th>Criterion</th><th>Average score (%)</th><th>Weight (%)</th></tr>")
+        for field,weight in weights.items():
+            if weight>0:
+                values=pd.to_numeric(evaluated[field],errors="coerce").dropna()
+                html.append(f"<tr><td>{escape(field.replace('_',' ').title())}</td><td>{display(float(values.mean()) if len(values) else None)}</td><td>{weight:.2f}</td></tr>")
+        html.append("</table>")
+    if engine!="Weighted only":
+        for field,label,color in (("precision","Precision","#3979C3"),("recall","Recall","#169B76"),("f1_score","F1 Score","#8155BC")):
+            html.append(chart(field,label,color))
+        html.append("<h2>Key Point Distribution</h2><table><tr>"+"".join(f"<th>{k.upper()}</th>" for k in ("tp","partial","fp","fn","ref","neutral"))+"</tr><tr>"+"".join(f"<td>{int(pd.to_numeric(evaluated[k],errors='coerce').sum())}</td>" for k in ("tp","partial","fp","fn","ref","neutral"))+"</tr></table>")
+    html.append("</body></html>")
+    return print_report_html("".join(html))
+
+def report_excel_bytes(sheets, trend_charts=False):
+    from openpyxl.chart import LineChart, BarChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    buf=io.BytesIO()
+    with pd.ExcelWriter(buf,engine="openpyxl") as writer:
+        for title,frame in sheets.items():
+            frame.to_excel(writer,sheet_name=title,index=False)
+            ws=writer.sheets[title]
+            ws.freeze_panes="A2"
+            ws.auto_filter.ref=ws.dimensions
+            for cell in ws[1]:
+                cell.fill=PatternFill("solid",fgColor="66518F")
+                cell.font=Font(color="FFFFFF",bold=True)
+                cell.alignment=Alignment(wrap_text=True,vertical="center")
+            for col in ws.columns:
+                letter=col[0].column_letter
+                width=max(14,min(55,max((len(str(c.value or "")) for c in col),default=0)+2))
+                ws.column_dimensions[letter].width=width
+                for cell in col[1:]:
+                    if isinstance(cell.value,str):
+                        cell.value=ILLEGAL_CHARACTERS_RE.sub("",cell.value)[:32767]
+                        cell.data_type="s"
+                        cell.alignment=Alignment(wrap_text=True,vertical="top")
+                    elif isinstance(cell.value,float):
+                        cell.number_format="0.00"
+        if trend_charts and "Trends" in writer.sheets:
+            ws=writer.sheets["Trends"]
+            if ws.max_row>1:
+                for i,label,color in ((2,"Precision","3979C3"),(3,"Recall","169B76"),(4,"F1 Score","8155BC")):
+                    ch=LineChart()
+                    ch.title=label+" Trend"
+                    ch.y_axis.title="Score (%)"
+                    ch.y_axis.scaling.min=0
+                    ch.y_axis.scaling.max=100
+                    ch.x_axis.title="Question No."
+                    ch.add_data(Reference(ws,min_col=i,min_row=1,max_row=ws.max_row),titles_from_data=True)
+                    ch.set_categories(Reference(ws,min_col=1,min_row=2,max_row=ws.max_row))
+                    ch.series[0].graphicalProperties.line.solidFill=color
+                    ch.legend=None
+                    ch.width=22
+                    ch.height=8
+                    ws.add_chart(ch,"F"+str(2+(i-2)*17))
+    return buf.getvalue()
+
+def dashboard_excel(report, engine, include_reference, threshold, scope, smooth, weights):
+    summary,trend=dashboard_export_data(report,scope,smooth)
+    config={"Engine":engine,"Include reference":include_reference,"Passing score":threshold,"Trend range":scope,"Moving average":smooth,**weights}
+    return report_excel_bytes({"Dashboard":pd.DataFrame(list(summary.items()),columns=["Metric","Value"]),
+        "Trends":trend.rename(columns={"number":"Question No.","precision":"Precision (%)","recall":"Recall (%)","f1_score":"F1 Score (%)"}),
+        "Configuration":pd.DataFrame(list(config.items()),columns=["Setting","Value"]),
+        "Evaluation Results":report},trend_charts=True)
+
+def cards_excel(cards, weights):
+    rows=[card for card,_ in cards]
+    sheets={"Report Cards":pd.DataFrame(rows),"Weights":pd.DataFrame(list(weights.items()),columns=["Criterion","Weight (%)"])}
+    for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
+        items=[]
+        for card,details in cards:
+            for point in (details.get("evaluation_process") or {}).get(field,[]):
+                items.append(dict(number=card.get("number"),**point))
+        sheets[title]=pd.DataFrame(items) if items else pd.DataFrame(columns=["number","id","text"])
+    return report_excel_bytes(sheets)
+
 def build_card_pdf(cards, weights):
-    # Local Chromium printing supports Thai shaping and paginated HTML.
-    from playwright.sync_api import sync_playwright
+    # Installed Edge/Chrome or optional Playwright renders Thai and paginated HTML.
     from html import escape
     from math import pi
     def esc(v):
@@ -1500,16 +1678,7 @@ def build_card_pdf(cards, weights):
             html.append(section("Retry History",card.get("retry_history")))
         html.append("</article>")
     html.append("</body></html>")
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        try:
-            page = browser.new_page()
-            page.route("**/*",lambda route: route.abort())
-            page.set_content("".join(html),wait_until="load")
-            page.evaluate("document.fonts.ready")
-            return page.pdf(format="A4",print_background=True,prefer_css_page_size=True,display_header_footer=True,header_template="<span></span>",footer_template="<div style='font-size:9px;width:100%;text-align:center;color:#777'><span class='pageNumber'></span> / <span class='totalPages'></span></div>")
-        finally:
-            browser.close()
+    return print_report_html("".join(html))
 
 def render_evaluation_card(card, weights, names, details):
     import altair as alt
@@ -1642,7 +1811,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.5</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.6</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1993,6 +2162,18 @@ def evaluation_workspace():
         else:
             st.caption("Precision / Recall / F1 trend is available for Hybrid NLG and Key Point F1 only.")
     with overview_tab:
+        with st.container(border=True):
+            st.markdown("**Export Overview Dashboard**")
+            st.caption("Exports a fresh snapshot of the evaluation summary and metric trends.")
+            def export_overview(format):
+                latest, _, _ = build_report()
+                scope = st.session_state.get("ev_trend_scope","All evaluated questions")
+                smooth = st.session_state.get("ev_trend_smooth",False)
+                export = dashboard_pdf if format == "pdf" else dashboard_excel
+                return export(latest,engine,include_reference,threshold,scope,smooth,weights)
+            pdf_col,xlsx_col = st.columns(2)
+            pdf_col.download_button("Export Dashboard PDF",data=lambda: export_overview("pdf"),file_name="evaluation_dashboard.pdf",mime="application/pdf",key="ev_overview_pdf",on_click="ignore")
+            xlsx_col.download_button("Export Dashboard Excel",data=lambda: export_overview("xlsx"),file_name="evaluation_dashboard.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="ev_overview_xlsx",on_click="ignore")
         live_overview_report()
     @st.fragment(run_every=2)
     def live_results_table():
@@ -2042,7 +2223,7 @@ def evaluation_workspace():
         nxt.button("Next", key="ev_next", on_click=move_card, args=(1,), disabled=st.session_state.get("ev_inspect",0)==len(output)-1)
         selected = position.selectbox("Inspect evaluation", range(len(output)), format_func=lambda i: str(output[i]["number"])+". "+output[i]["question"][:80], key="ev_inspect")
         details = cache.get(fingerprint(records[selected]),{}).get("result",{})
-        with st.expander("Export Report Cards (PDF)",expanded=True):
+        with st.expander("Export Report Cards (PDF / Excel)",expanded=True):
             pdf_mode = st.selectbox("Export scope",["Current card","All evaluated cards","Selected cards","By result"],key="ev_pdf_mode")
             pdf_indices = [selected]
             if pdf_mode == "All evaluated cards":
@@ -2052,16 +2233,15 @@ def evaluation_workspace():
             elif pdf_mode == "By result":
                 verdicts = st.multiselect("Results",["Pass","Not pass","Review required","Error"],default=["Pass"],key="ev_pdf_verdicts")
                 pdf_indices = [i for i,c in enumerate(output) if c.get("display_result") in verdicts]
-            st.caption(f"{len(pdf_indices)} card(s) · A4 PDF · local processing")
-            from importlib.util import find_spec
-            if find_spec("playwright") is None:
-                st.warning("Install PDF support: pip install playwright; python -m playwright install chromium")
-            elif pdf_indices:
-                def export_cards_pdf():
+            st.caption(f"{len(pdf_indices)} card(s) · A4 PDF / Excel · local processing")
+            if pdf_indices:
+                def selected_export_cards():
                     _, latest, fresh_cache = build_report()
-                    cards = [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in pdf_indices]
-                    return build_card_pdf(cards,weights)
-                st.download_button("Export PDF",data=export_cards_pdf,file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
+                    return [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in pdf_indices]
+                pdf_col,xlsx_col = st.columns(2)
+                pdf_col.download_button("Export PDF",data=lambda: build_card_pdf(selected_export_cards(),weights),file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
+                xlsx_col.download_button("Export Excel",data=lambda: cards_excel(selected_export_cards(),weights),file_name="evaluation_report_cards.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="ev_cards_excel",on_click="ignore")
+                st.caption("PDF uses installed Edge/Chrome when available; Playwright is an optional fallback.")
             else:
                 st.info("No matching cards to export.")
         render_evaluation_card(output[selected],weights,names,details)
