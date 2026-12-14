@@ -32,3 +32,6 @@ padding: 16px;
 }
 .reference-scoring-banner {color:#40305d;font-size:1.15rem;font-weight:750;letter-spacing:.015em;}
 .reference-scoring-detail {color:#594871;font-size:.88rem;margin-top:4px;}
+
+/* Keep existing evaluation widgets legible while Streamlit replaces fragment output. */
+[data-testid="stExpander"]:has(.evaluation-studio-heading) [data-stale="true"] { opacity: 1 !important; transition: none !important; }

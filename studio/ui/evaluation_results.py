@@ -3,7 +3,7 @@ import pandas as pd
 import streamlit as st
 
 
-@st.fragment(run_every=2)
+@st.fragment(run_every=10)
 def live_results_table(build_report):
     report, _, _ = build_report()
     st.subheader("Testing Results · Live")
@@ -33,7 +33,7 @@ def live_results_table(build_report):
         start = (int(page) - 1) * page_size
         visible = visible.iloc[start:start+page_size]
         st.caption(f"Showing rows {start+1 if matched_count else 0}–{min(start+page_size, matched_count)} of {matched_count} matching questions / {len(report)} total · Page {page}/{page_count} · Sorted by No. (ascending).")
-    st.caption("Updates every 2 seconds. Export includes all questions.")
+    st.caption("Updates every 10 seconds. Export includes all questions.")
     first = ["display_result","number","error_type","error_detail","retry_count","evaluation_score","precision","recall","f1_score","question","expected_answer","generated_answer"]
     ordered = first + [c for c in visible.columns if c not in first]
     colors = {"Pass":"#16803c","Not pass":"#dc2626","Error":"#dc2626","Review required":"#d97706","Running":"#2563eb","Pending":"#64748b","Skipped":"#64748b"}

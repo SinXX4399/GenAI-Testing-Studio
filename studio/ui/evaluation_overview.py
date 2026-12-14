@@ -5,7 +5,7 @@ from studio.reports.pdf import dashboard_pdf
 from studio.reports.excel import dashboard_excel
 
 
-@st.fragment(run_every=2)
+@st.fragment(run_every=5)
 def live_overview_report(build_report, pure_f1, names, weights, evaluator_engine):
     report, _, _ = build_report()
     scored = report[report["evaluation_score"].notna()]
@@ -71,7 +71,7 @@ def live_overview_report(build_report, pure_f1, names, weights, evaluator_engine
                         tooltip=["Question:O", alt.Tooltip("Score:Q", title=label+" (%)", format=".2f")]
                     ).properties(height=260)
                     st.altair_chart(line.interactive(bind_y=False), use_container_width=True, key=f"ev_trend_chart_{field}")
-            st.caption(f"{len(trend)} evaluated questions · Updates every 2 seconds · " + ("10-question moving average" if smooth else "Individual scores"))
+            st.caption(f"{len(trend)} evaluated questions · Updates every 5 seconds · " + ("10-question moving average" if smooth else "Individual scores"))
     else:
         st.caption("Precision / Recall / F1 trend is available for Hybrid NLG and Key Point F1 only.")
 

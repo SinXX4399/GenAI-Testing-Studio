@@ -8,6 +8,7 @@ from studio.evaluation.client import build_evaluation_request
 from studio.evaluation.worker import EvaluationWorker
 from studio.evaluation.controller import evaluation_fingerprint, automatic_tick
 from studio.evaluation.report_builder import build_evaluation_report
+from studio.evaluation.resume import restore_details
 from studio.reports.evaluation_workbook import export_evaluation_workbook
 from studio.ui.evaluation_config import render_configuration
 from studio.ui.evaluation_source import render_source
@@ -44,8 +45,12 @@ def evaluation_workspace():
     if worker is None:
         worker = EvaluationWorker()
         st.session_state["evaluation_worker"] = worker
+    # Fixed input rows and imported evidence are immutable during this workspace run.
+    known_tokens = {id(row): evaluation_fingerprint(row, evaluator_engine, api_type, endpoint, model, system_prompt, key, include_reference) for row in records}
     def fingerprint(row):
-        return evaluation_fingerprint(row, evaluator_engine, api_type, endpoint, model, system_prompt, key, include_reference)
+        token = known_tokens.get(id(row))
+        return token if token is not None else evaluation_fingerprint(row, evaluator_engine, api_type, endpoint, model, system_prompt, key, include_reference)
+    imported_details = {idx: restore_details(original_eval_sheets, records[idx]['number']) for idx in imported_evaluations}
     imported_by_token = {fingerprint(records[idx]): (pos,is_error) for idx,(pos,is_error) in imported_evaluations.items()}
     eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
     with worker.lock:
@@ -87,7 +92,7 @@ def evaluation_workspace():
         evaluation_live_dashboard(worker, tuple(fingerprint(row) for row in eligible), imported_by_token)
         st.caption("Detailed reports and Excel exports are snapshots. Use Refresh reports for the latest results.")
     def build_report():
-        return build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations, original_eval_sheets)
+        return build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations, original_eval_sheets, imported_details)
     report, output, cache = build_report()
     if report.empty:
         return
