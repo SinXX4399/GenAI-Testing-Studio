@@ -1344,6 +1344,8 @@ def render_reference_comparison(card):
     st.subheader("Reference Comparison")
     score = card_number(card.get("reference_accuracy"))
     st.metric("Reference Accuracy (AI)",f"{score:.2f}%" if score is not None else "N/A")
+    if card.get("include_reference") is False:
+        st.caption("Reference excluded from final score. URL comparison below is informational only.")
     left,right = st.columns(2)
     for col,label,field in ((left,"Expected Reference","expected_reference"),(right,"Generated Reference","generated_reference")):
         with col:
@@ -1421,12 +1423,16 @@ def build_card_pdf(cards, weights):
             html.append("<p>N/A</p>")
         html.append("</div><div class='chart'><strong>Quality Assessment</strong>")
         for name,weight in weights.items():
+            if weight <= 0:
+                continue
             n = card_number(card.get(name))
             html.append(f"<div>{escape(name.replace('_',' ').title())} — {percent(n)} <span class='muted'>(Weight {weight}%)</span></div><div class='bar'><span style='width:{max(0,min(100,n or 0))}%'></span></div>")
         html.append("</div></div><h2>Question &amp; Answer Comparison</h2>")
         for title,key in (("Question","question"),("Expected Answer","expected_answer"),("Generated Answer","generated_answer")):
             html.append(section(title,card.get(key)))
         html.append("<h2>Reference Comparison — "+percent(card.get("reference_accuracy"))+"</h2>")
+        if card.get("include_reference") is False:
+            html.append("<p>Reference excluded from final score. URL comparison is informational only.</p>")
         for title,key in (("Expected Reference","expected_reference"),("Generated Reference","generated_reference")):
             html.append(section(title,card.get(key)))
         expected,generated = reference_urls(card.get("expected_reference")),reference_urls(card.get("generated_reference"))
@@ -1504,7 +1510,7 @@ def render_evaluation_card(card, weights, names, details):
     with right:
         with st.container(border=True):
             st.markdown("**Quality Assessment**")
-            rows = [{"Criterion":n.replace("_"," ").title(),"Score":card_number(card.get(n)),"Weight":weights[n]} for n in names]
+            rows = [{"Criterion":n.replace("_"," ").title(),"Score":card_number(card.get(n)),"Weight":weights[n]} for n in names if weights[n] > 0]
             valid_rows = [x for x in rows if x["Score"] is not None]
             if valid_rows:
                 frame = pd.DataFrame(valid_rows)
@@ -1592,7 +1598,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.7</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.8</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1613,12 +1619,26 @@ def evaluation_workspace():
         with st.container(border=True):
             st.markdown("**Scoring configuration**")
             profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
+            include_reference = st.checkbox("Include Reference in Evaluation", True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
             weight_columns = st.columns(5)
-            weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n) for i,n in enumerate(names)}
-            valid = sum(weights.values()) == 100
-            st.caption("Total weight: " + str(sum(weights.values())) + "%")
-            if not valid:
-                st.error("Total weight must equal 100%.")
+            raw_weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n, disabled=(n == "reference_accuracy" and not include_reference)) for i,n in enumerate(names)}
+            weights = dict(raw_weights)
+            if not include_reference:
+                weights["reference_accuracy"] = 0
+                total = sum(weights.values())
+                valid = total > 0
+                if valid:
+                    # Normalize to 100 while preserving the relative answer weights.
+                    weights = {n: round(w * 100 / total, 8) for n,w in weights.items()}
+                st.caption("Reference excluded from scoring. Answer weights are automatically normalized to 100%.")
+                st.caption("Effective weights: " + " · ".join(f"{n.replace('_',' ').title()}: {w:.2f}%" for n,w in weights.items()))
+                if not valid:
+                    st.error("At least one answer criterion must have a positive weight.")
+            else:
+                valid = sum(weights.values()) == 100
+                st.caption("Total weight: " + str(sum(weights.values())) + "%")
+                if not valid:
+                    st.error("Total weight must equal 100%.")
             threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
             critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
         connection_col, execution_col = st.columns(2)
@@ -1692,6 +1712,9 @@ def evaluation_workspace():
             er = st.selectbox("Expected reference column", [None]+cols, index=default_col(("expected reference",),-1)+1, key="ev_er")
             gr = st.selectbox("Generated reference column", [None]+cols, index=default_col(("generated reference","references","reference"),-1)+1, key="ev_gr")
             resume_eval = st.radio("Evaluation run mode",["Resume from Excel","Evaluate all"],horizontal=True,key="ev_resume_mode") == "Resume from Excel"
+            if resume_eval and not include_reference:
+                resume_eval = False
+                st.info("Reference scoring is disabled: all rows will be recalculated to avoid mixing imported scores from a different scoring configuration.")
             retry_eval_errors = st.checkbox("Retry imported evaluation errors",False,key="ev_retry_imported")
             original_eval_frame = frame.copy()
             if resume_eval:
@@ -1774,12 +1797,12 @@ def evaluation_workspace():
             entry = cache.get(fingerprint(row),{})
             result = entry.get("result",{})
             status = entry.get("status","Pending" if row in eligible else "Skipped")
-            applicable = {n:w for n,w in weights.items() if result.get(n) is not None}
+            applicable = {n:w for n,w in weights.items() if w > 0 and result.get(n) is not None}
             score = round(sum(result[n]*w for n,w in applicable.items())/sum(applicable.values()),2) if status == "Evaluated" and valid and sum(applicable.values()) else None
             verdict = ""
             if score is not None:
                 verdict = "Review required" if result["review_required"] else "Not pass" if (critical and result["critical_mismatch"]) or score < threshold else "Pass"
-            output.append(dict(**row, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:result.get(n) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
+            output.append(dict(**row, include_reference=include_reference, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:(None if n == "reference_accuracy" and not include_reference else result.get(n)) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
         for item,row in zip(output, records):
             result = cache.get(fingerprint(row),{}).get("result",{})
             for n in ("precision","recall","f1_score","precision_reason","recall_reason","f1_reason","summary"):
@@ -1832,7 +1855,7 @@ def evaluation_workspace():
         for col, label in zip(verdict_cols, ("Pass","Not pass","Review required")):
             col.metric(label, int((report["evaluation_result"]==label).sum()))
         if len(scored):
-            means = scored[names].mean().dropna()
+            means = scored[[n for n in names if weights[n] > 0]].mean().dropna()
             st.bar_chart(means, horizontal=True)
         verdict_counts = report["evaluation_result"].value_counts().reindex(["Pass","Not pass","Review required"], fill_value=0)
         st.bar_chart(verdict_counts)
@@ -1916,7 +1939,7 @@ def evaluation_workspace():
                 merged.to_excel(writer,sheet_name="Evaluation",index=False)
             else:
                 report.to_excel(writer,sheet_name="Evaluation",index=False)
-            pd.DataFrame([dict(**weights, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
+            pd.DataFrame([dict(**weights, include_reference=include_reference, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
             for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
                 items = []
                 for idx,row in enumerate(records):
