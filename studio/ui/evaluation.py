@@ -36,7 +36,7 @@ def evaluation_workspace():
     with config_tab:
         settings = render_configuration(existing_worker)
         engine, pure_f1, evaluator_engine, names, profile, include_reference, weights, valid, threshold, critical, api_type, is_openai, endpoint, key, model, system_prompt, timeout, response_mode, ev_policy, mode = (settings.engine, settings.pure_f1, settings.evaluator_engine, settings.names, settings.profile, settings.include_reference, settings.weights, settings.valid, settings.threshold, settings.critical, settings.api_type, settings.is_openai, settings.endpoint, settings.key, settings.model, settings.system_prompt, settings.timeout, settings.response_mode, settings.ev_policy, settings.mode)
-        selected_source = render_source(pure_f1, include_reference)
+        selected_source = render_source(pure_f1, include_reference, settings)
         if selected_source is None:
             return
         source, records, imported_evaluations, original_eval_frame, original_eval_sheets, current, expected, ref, resume_eval, q = (selected_source.source, selected_source.records, selected_source.imported_evaluations, selected_source.original_eval_frame, selected_source.original_eval_sheets, selected_source.current, selected_source.expected, selected_source.ref, selected_source.resume_eval, selected_source.q)
@@ -87,7 +87,7 @@ def evaluation_workspace():
         evaluation_live_dashboard(worker, tuple(fingerprint(row) for row in eligible), imported_by_token)
         st.caption("Detailed reports and Excel exports are snapshots. Use Refresh reports for the latest results.")
     def build_report():
-        return build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations)
+        return build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations, original_eval_sheets)
     report, output, cache = build_report()
     if report.empty:
         return

@@ -5,9 +5,10 @@ import pandas as pd
 from studio.generation.workbook import find_column
 from studio.evaluation.scoring import score_result
 from studio.evaluation.repository import snapshot_cache
+from studio.evaluation.resume import restore_details, as_bool
 
 
-def build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations):
+def build_evaluation_report(worker, records, fingerprint, eligible, weights, valid, pure_f1, critical, threshold, engine, include_reference, names, api_type, model, original_eval_frame, imported_evaluations, original_eval_sheets=None):
     cache = snapshot_cache(worker)
     output = []
     for row in records:
@@ -50,6 +51,11 @@ def build_evaluation_report(worker, records, fingerprint, eligible, weights, val
                 if col_idx is not None and name not in ("number","question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status"):
                     value = original.iloc[col_idx]
                     item[name] = pd.to_numeric(value,errors="coerce") if name in ("evaluation_score","precision","recall","f1_score",*names,"tp","partial","fp","fn","ref","neutral") else value
+            for flag in ("include_reference","critical_mismatch","review_required"):
+                if item.get(flag) not in (None,""):
+                    item[flag] = as_bool(item[flag])
+            token = fingerprint(records[idx])
+            cache[token] = {"status":"Evaluation Error" if is_error else "Evaluated", "result":restore_details(original_eval_sheets or {},records[idx]["number"])}
             item["evaluation_status"] = "Evaluation Error" if is_error else "Evaluated"
             item["display_result"] = "Error" if is_error else item["evaluation_result"] or "Evaluated"
     report = pd.DataFrame(output)

@@ -4,9 +4,10 @@ import streamlit as st
 from studio.core.answers import response_failure, review_reason
 from studio.generation.workbook import find_column
 from studio.evaluation.models import EvaluationSource
+from studio.evaluation.resume import compatible_config, resume_completed
 
 
-def render_source(pure_f1: bool, include_reference: bool) -> EvaluationSource | None:
+def render_source(pure_f1: bool, include_reference: bool, settings) -> EvaluationSource | None:
     current = expected = ref = q = None
     resume_eval = False
     source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source", horizontal=True)
@@ -49,15 +50,15 @@ def render_source(pure_f1: bool, include_reference: bool) -> EvaluationSource | 
         er = st.selectbox("Expected reference column", [None]+cols, index=default_col(("expected reference",),-1)+1, key="ev_er")
         gr = st.selectbox("Generated reference column", [None]+cols, index=default_col(("generated reference","references","reference"),-1)+1, key="ev_gr")
         resume_eval = st.radio("Evaluation run mode",["Resume from Excel","Evaluate all"],horizontal=True,key="ev_resume_mode") == "Resume from Excel"
-        if resume_eval and (pure_f1 or not include_reference):
-            resume_eval = False
-            st.info("All rows will be recalculated to avoid mixing imported scores from a different scoring configuration.")
-        retry_eval_errors = st.checkbox("Retry imported evaluation errors",False,key="ev_retry_imported")
+        retry_eval_errors = st.checkbox("Retry imported evaluation errors",True,key="ev_retry_imported")
         original_eval_frame = frame.copy()
         if resume_eval:
             for sheet_name in book.sheet_names:
                 if sheet_name != sheet:
                     original_eval_sheets[sheet_name] = book.parse(sheet_name).fillna("")
+            if not compatible_config(original_eval_sheets, settings):
+                st.error("Resume requires the same saved engine, reference setting, weights, passing score, critical override, API type and model. Match the Configuration worksheet or choose Evaluate all explicitly.")
+                return
         if len({q,e,g}) != 3:
             st.warning("Select three distinct question and answer columns.")
             return
@@ -71,13 +72,16 @@ def render_source(pure_f1: bool, include_reference: bool) -> EvaluationSource | 
             answer = str(row[g])
             records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Error" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
             if resume_eval:
+                status_col = find_column(cols, ("generation_status",))
+                if status_col is not None and str(row.iloc[status_col]).strip():
+                    records[-1]["generation_status"] = str(row.iloc[status_col]).strip()
                 def imported_value(*aliases):
                     idx = find_column(cols,aliases)
                     return row.iloc[idx] if idx is not None else ""
                 saved_score = pd.to_numeric(imported_value("evaluation score"),errors="coerce")
                 saved_status = str(imported_value("evaluation status","evaluation result","display result")).strip().casefold()
                 is_error = saved_status in ("error","evaluation error")
-                if (pd.notna(saved_score) and not is_error) or (is_error and not retry_eval_errors):
+                if resume_completed(saved_status, saved_score, retry_eval_errors):
                     imported_evaluations[len(records)-1] = (source_pos, is_error)
         st.info(f"{len(imported_evaluations)} existing evaluations preserved · {len(records)-len(imported_evaluations)} rows not yet evaluated")
     return EvaluationSource(source=source, records=records, imported_evaluations=imported_evaluations, original_eval_frame=original_eval_frame, original_eval_sheets=original_eval_sheets, current=current, expected=expected, ref=ref, resume_eval=resume_eval, q=q)

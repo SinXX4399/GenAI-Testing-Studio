@@ -18,8 +18,8 @@ def export_evaluation_workbook(build_report, original_eval_frame, resume_eval, q
                     continue
                 idx = find_column(list(merged.columns),(name,))
                 if idx is None:
-                    merged[name] = ""
-                    idx = len(merged.columns)-1
+                    # Resume preserves the original workbook schema exactly.
+                    continue
                 for row_idx,pos in enumerate(valid_positions):
                     if row_idx not in imported_evaluations:
                         merged.iat[pos,idx] = report.iloc[row_idx][name]

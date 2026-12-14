@@ -36,7 +36,15 @@ def render_cards(output, cache, fingerprint, records, build_report, weights, nam
         if pdf_indices:
             def selected_export_cards():
                 _, latest, fresh_cache = build_report()
-                return [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in pdf_indices]
+                indices = list(pdf_indices)
+                if pdf_mode == "All evaluated cards":
+                    indices = [i for i,c in enumerate(latest) if c.get("evaluation_status") == "Evaluated"]
+                def order(i):
+                    try:
+                        return (0, float(latest[i]["number"]))
+                    except (TypeError, ValueError):
+                        return (1, str(latest[i]["number"]))
+                return [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in sorted(indices,key=order)]
             pdf_col,xlsx_col = st.columns(2)
             pdf_col.download_button("Export PDF",data=lambda: build_card_pdf(selected_export_cards(),weights,compact=compact),file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
             xlsx_col.download_button("Export Excel",data=lambda: cards_excel(selected_export_cards(),weights),file_name="evaluation_report_cards.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="ev_cards_excel",on_click="ignore")

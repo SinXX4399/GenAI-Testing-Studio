@@ -110,10 +110,13 @@ def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", 
         if on_progress:
             on_progress("Validating JSON", len(answer))
         raw = clean_status_text(answer).strip()
+    try:
+        result = parse_evaluation_json(raw)
+    except (ValueError, TypeError):
         failure = response_failure(raw)
-        if failure:
+        if failure and not raw.lstrip().startswith(("{","[" ,"```")):
             raise AIResponseError(failure)
-    result = parse_evaluation_json(raw)
+        raise
     if engine == "Hybrid NLG":
         result = validate_hybrid(result, row)
     for n in names:
