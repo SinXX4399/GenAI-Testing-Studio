@@ -22,7 +22,7 @@ def render_configuration(existing_worker) -> EvaluationSettings:
             st.info("REFERENCE EVALUATION — DISABLED. Only substantive answer content is evaluated. References remain visible for inspection.")
         else:
             profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
-                with st.container(border=True):
+            with st.container(border=True):
                 st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference evidence is evaluated at all.</div>', unsafe_allow_html=True)
                 include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, references are excluded from evaluator inputs and must not affect scores or review flags.")
                 if include_reference:
