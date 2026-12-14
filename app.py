@@ -1421,7 +1421,15 @@ def build_card_pdf(cards, weights):
             html.append(" · ".join(f"<span style='color:{c}'>&#9632;</span> {k}: {int(n)}" for k,n,c in zip(labels,counts,colors))+"</div>")
         else:
             html.append("<p>N/A</p>")
-        html.append("</div><div class='chart'><strong>Quality Assessment</strong>")
+        if card.get("scoring_engine") == "Key Point F1":
+            html.append("</div><div class='chart'><strong>Key Point Metrics</strong>")
+            for label,field in (("Precision","precision"),("Recall","recall"),("F1 Score","f1_score")):
+                value = card_number(card.get(field))
+                n = value*100 if value is not None else None
+                html.append(f"<div>{label} — {percent(n)}</div><div class='bar'><span style='width:{max(0,min(100,n or 0))}%'></span></div>")
+            html.append("<p>Final score = F1 × 100</p>")
+        else:
+            html.append("</div><div class='chart'><strong>Quality Assessment</strong>")
         for name,weight in weights.items():
             if weight <= 0:
                 continue
@@ -1509,7 +1517,14 @@ def render_evaluation_card(card, weights, names, details):
                 st.caption("No key point classification data available.")
     with right:
         with st.container(border=True):
-            st.markdown("**Quality Assessment**")
+            st.markdown("**Key Point Metrics**" if card.get("scoring_engine") == "Key Point F1" else "**Quality Assessment**")
+            if card.get("scoring_engine") == "Key Point F1":
+                for label, field in (("Precision","precision"),("Recall","recall"),("F1 Score","f1_score")):
+                    metric = card_number(card.get(field))
+                    st.caption(label)
+                    if metric is not None:
+                        st.progress(max(0.0,min(1.0,metric)), text=f"{metric*100:.2f}%")
+                st.caption("Final score is F1 × 100. Weighted criteria are not used.")
             rows = [{"Criterion":n.replace("_"," ").title(),"Score":card_number(card.get(n)),"Weight":weights[n]} for n in names if weights[n] > 0]
             valid_rows = [x for x in rows if x["Score"] is not None]
             if valid_rows:
@@ -1598,7 +1613,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.9</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.0</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1614,49 +1629,61 @@ def evaluation_workspace():
             st.warning("3 consecutive evaluation errors. One more error will stop evaluation.")
     config_tab, overview_tab, results_tab, cards_tab = st.tabs(["Configuration", "Overview", "Testing Results", "Report Cards"])
     with config_tab:
+        engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only", "Key Point F1"], key="ev_engine", help="Key Point F1 uses Precision, Recall and F1 only.")
+        pure_f1 = engine == "Key Point F1"
+        evaluator_engine = "Hybrid NLG" if pure_f1 else engine
         names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
         profiles = {"Default":[40,25,20,10,5], "Legal":[45,20,30,3,2], "RAG":[35,25,25,10,5], "Customer Service":[30,25,5,30,10]}
         with st.container(border=True):
             st.markdown("**Scoring configuration**")
-            profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
-            st.markdown("""
-            <style>
-            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .reference-scoring-banner) {
-                background: #f0eafa;
-                border: 2px solid #a18acb;
-                border-radius: 14px;
-                padding: 16px;
-            }
-            .reference-scoring-banner {color:#40305d;font-size:1.15rem;font-weight:750;letter-spacing:.015em;}
-            .reference-scoring-detail {color:#594871;font-size:.88rem;margin-top:4px;}
-            </style>
-            """, unsafe_allow_html=True)
-            with st.container(border=True):
-                st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference accuracy contributes to the final evaluation score.</div>', unsafe_allow_html=True)
-                include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
-                if include_reference:
-                    st.markdown('<div style="background:#ded1f5;color:#40305d;border-radius:8px;padding:10px 14px;font-weight:700;">● ENABLED — Answer + Reference scoring</div>', unsafe_allow_html=True)
-                else:
-                    st.markdown('<div style="background:#fff;color:#40305d;border:1px solid #a18acb;border-radius:8px;padding:10px 14px;font-weight:700;">○ DISABLED — Answer only · Reference weight 0%</div>', unsafe_allow_html=True)
-            weight_columns = st.columns(5)
-            raw_weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n, disabled=(n == "reference_accuracy" and not include_reference)) for i,n in enumerate(names)}
-            weights = dict(raw_weights)
-            if not include_reference:
-                weights["reference_accuracy"] = 0
-                total = sum(weights.values())
-                valid = total > 0
-                if valid:
-                    # Normalize to 100 while preserving the relative answer weights.
-                    weights = {n: round(w * 100 / total, 8) for n,w in weights.items()}
-                st.caption("Reference excluded from scoring. Answer weights are automatically normalized to 100%.")
-                st.caption("Effective weights: " + " · ".join(f"{n.replace('_',' ').title()}: {w:.2f}%" for n,w in weights.items()))
-                if not valid:
-                    st.error("At least one answer criterion must have a positive weight.")
+            if pure_f1:
+                profile = "Key Point F1"
+                include_reference = False
+                weights = {n: 0 for n in names}
+                valid = True
+                st.markdown("**Final Score = F1 Score × 100**")
+                st.caption("Precision · Recall · F1 Score | Partial credit: 0.5 | No weighted criteria or reference score")
+                st.info("Uses the same validated key-point judgments as Hybrid NLG. Reference evidence is retained for inspection only.")
             else:
-                valid = sum(weights.values()) == 100
-                st.caption("Total weight: " + str(sum(weights.values())) + "%")
-                if not valid:
-                    st.error("Total weight must equal 100%.")
+                profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
+                st.markdown("""
+                <style>
+                div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .reference-scoring-banner) {
+                    background: #f0eafa;
+                    border: 2px solid #a18acb;
+                    border-radius: 14px;
+                    padding: 16px;
+                }
+                .reference-scoring-banner {color:#40305d;font-size:1.15rem;font-weight:750;letter-spacing:.015em;}
+                .reference-scoring-detail {color:#594871;font-size:.88rem;margin-top:4px;}
+                </style>
+                """, unsafe_allow_html=True)
+                with st.container(border=True):
+                    st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference accuracy contributes to the final evaluation score.</div>', unsafe_allow_html=True)
+                    include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
+                    if include_reference:
+                        st.markdown('<div style="background:#ded1f5;color:#40305d;border-radius:8px;padding:10px 14px;font-weight:700;">● ENABLED — Answer + Reference scoring</div>', unsafe_allow_html=True)
+                    else:
+                        st.markdown('<div style="background:#fff;color:#40305d;border:1px solid #a18acb;border-radius:8px;padding:10px 14px;font-weight:700;">○ DISABLED — Answer only · Reference weight 0%</div>', unsafe_allow_html=True)
+                weight_columns = st.columns(5)
+                raw_weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n, disabled=(n == "reference_accuracy" and not include_reference)) for i,n in enumerate(names)}
+                weights = dict(raw_weights)
+                if not include_reference:
+                    weights["reference_accuracy"] = 0
+                    total = sum(weights.values())
+                    valid = total > 0
+                    if valid:
+                        # Normalize to 100 while preserving the relative answer weights.
+                        weights = {n: round(w * 100 / total, 8) for n,w in weights.items()}
+                    st.caption("Reference excluded from scoring. Answer weights are automatically normalized to 100%.")
+                    st.caption("Effective weights: " + " · ".join(f"{n.replace('_',' ').title()}: {w:.2f}%" for n,w in weights.items()))
+                    if not valid:
+                        st.error("At least one answer criterion must have a positive weight.")
+                else:
+                    valid = sum(weights.values()) == 100
+                    st.caption("Total weight: " + str(sum(weights.values())) + "%")
+                    if not valid:
+                        st.error("Total weight must equal 100%.")
             threshold = st.slider("Passing score", 0, 100, 80, key="ev_threshold")
             critical = st.checkbox("Critical mismatch override", True, key="ev_critical")
         connection_col, execution_col = st.columns(2)
@@ -1688,7 +1715,6 @@ def evaluation_workspace():
             with st.container(border=True):
                 st.subheader("Evaluator retry settings")
                 ev_policy = retry_config("ev_retry_policy",bool(existing_worker and existing_worker.thread and existing_worker.thread.is_alive()))
-                engine = st.radio("Evaluation engine", ["Hybrid NLG", "Weighted only"], key="ev_engine")
                 mode = st.radio("Evaluation mode", ["Manual", "Automatic after batch", "Automatic per answer"], key="ev_mode")
         source = st.radio("Evaluation source", ["Current testing results", "Existing Excel"], key="ev_source", horizontal=True)
         records = []
@@ -1730,9 +1756,9 @@ def evaluation_workspace():
             er = st.selectbox("Expected reference column", [None]+cols, index=default_col(("expected reference",),-1)+1, key="ev_er")
             gr = st.selectbox("Generated reference column", [None]+cols, index=default_col(("generated reference","references","reference"),-1)+1, key="ev_gr")
             resume_eval = st.radio("Evaluation run mode",["Resume from Excel","Evaluate all"],horizontal=True,key="ev_resume_mode") == "Resume from Excel"
-            if resume_eval and not include_reference:
+            if resume_eval and (pure_f1 or not include_reference):
                 resume_eval = False
-                st.info("Reference scoring is disabled: all rows will be recalculated to avoid mixing imported scores from a different scoring configuration.")
+                st.info("All rows will be recalculated to avoid mixing imported scores from a different scoring configuration.")
             retry_eval_errors = st.checkbox("Retry imported evaluation errors",False,key="ev_retry_imported")
             original_eval_frame = frame.copy()
             if resume_eval:
@@ -1766,7 +1792,7 @@ def evaluation_workspace():
         worker = EvaluationWorker()
         st.session_state["evaluation_worker"] = worker
     def fingerprint(row):
-        return json.dumps([engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row], sort_keys=True, ensure_ascii=False)
+        return json.dumps([evaluator_engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row], sort_keys=True, ensure_ascii=False)
     imported_by_token = {fingerprint(records[idx]): (pos,is_error) for idx,(pos,is_error) in imported_evaluations.items()}
     eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
     with worker.lock:
@@ -1787,7 +1813,7 @@ def evaluation_workspace():
             with st.expander("Request Payload Preview (local, no API key)", expanded=False):
                 preview_rows = pending or errors or eligible
                 preview_row = preview_rows[0]
-                preview_url, preview_payload = build_evaluation_request(preview_row,endpoint,api_type,model,response_mode,engine)
+                preview_url, preview_payload = build_evaluation_request(preview_row,endpoint,api_type,model,response_mode,evaluator_engine)
                 st.caption("Next candidate question: " + str(preview_row["number"]) + " · Preview contains workbook data. Do not share confidential content.")
                 parts = urlsplit(preview_url)
                 st.text("POST " + (parts.hostname or "") + parts.path)
@@ -1803,7 +1829,7 @@ def evaluation_workspace():
             worker.stop.set()
         if start_clicked or retry_clicked or test_clicked:
             work = errors if retry_clicked else pending[:1] if test_clicked else pending
-            worker.launch([(fingerprint(row),row) for row in work], engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
+            worker.launch([(fingerprint(row),row) for row in work], evaluator_engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
             st.info("Evaluation started. The live dashboard updates automatically.")
         evaluation_live_dashboard(worker, tuple(fingerprint(row) for row in eligible), imported_by_token)
         st.caption("Detailed reports and Excel exports are snapshots. Use Refresh reports for the latest results.")
@@ -1817,10 +1843,13 @@ def evaluation_workspace():
             status = entry.get("status","Pending" if row in eligible else "Skipped")
             applicable = {n:w for n,w in weights.items() if w > 0 and result.get(n) is not None}
             score = round(sum(result[n]*w for n,w in applicable.items())/sum(applicable.values()),2) if status == "Evaluated" and valid and sum(applicable.values()) else None
+            if pure_f1:
+                f1 = result.get("f1_score")
+                score = round(f1 * 100, 2) if status == "Evaluated" and isinstance(f1, (int,float)) else None
             verdict = ""
             if score is not None:
                 verdict = "Review required" if result["review_required"] else "Not pass" if (critical and result["critical_mismatch"]) or score < threshold else "Pass"
-            output.append(dict(**row, include_reference=include_reference, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:(None if n == "reference_accuracy" and not include_reference else result.get(n)) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
+            output.append(dict(**row, scoring_engine=engine, include_reference=include_reference, evaluation_status=status, evaluation_score=score, evaluation_result=verdict, **{n:(None if pure_f1 or (n == "reference_accuracy" and not include_reference) else result.get(n)) for n in names}, critical_mismatch=result.get("critical_mismatch"), review_required=result.get("review_required"), evaluation_reason=result.get("reason",entry.get("error","")), missing_points="\n".join(result.get("missing_points",[])), incorrect_points="\n".join(result.get("incorrect_points",[]))))
         for item,row in zip(output, records):
             result = cache.get(fingerprint(row),{}).get("result",{})
             for n in ("precision","recall","f1_score","precision_reason","recall_reason","f1_reason","summary"):
@@ -1873,11 +1902,15 @@ def evaluation_workspace():
         for col, label in zip(verdict_cols, ("Pass","Not pass","Review required")):
             col.metric(label, int((report["evaluation_result"]==label).sum()))
         if len(scored):
-            means = scored[[n for n in names if weights[n] > 0]].mean().dropna()
-            st.bar_chart(means, horizontal=True)
+            if pure_f1:
+                means = scored[["precision","recall","f1_score"]].mean().dropna() * 100
+            else:
+                means = scored[[n for n in names if weights[n] > 0]].mean().dropna()
+            if not means.empty:
+                st.bar_chart(means, horizontal=True)
         verdict_counts = report["evaluation_result"].value_counts().reindex(["Pass","Not pass","Review required"], fill_value=0)
         st.bar_chart(verdict_counts)
-        if engine == "Hybrid NLG":
+        if evaluator_engine == "Hybrid NLG":
             cols = st.columns(3)
             for col,n in zip(cols,("precision","recall","f1_score")):
                 avg = report[n].dropna()
@@ -1957,7 +1990,7 @@ def evaluation_workspace():
                 merged.to_excel(writer,sheet_name="Evaluation",index=False)
             else:
                 report.to_excel(writer,sheet_name="Evaluation",index=False)
-            pd.DataFrame([dict(**weights, include_reference=include_reference, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
+            pd.DataFrame([dict(**weights, final_score_metric="F1 Score" if pure_f1 else "Weighted Score", include_reference=include_reference, passing_score=threshold, critical_override=critical, profile=profile, engine=engine, mode=mode, response_mode=response_mode, endpoint=endpoint, api_type=api_type, evaluator_model=model)]).to_excel(writer, sheet_name="Configuration", index=False)
             for field,title in (("ground_truth_key_points","Ground Truth Key Points"),("ai_key_points","AI Key Points"),("point_by_point_analysis","Point-by-Point Analysis")):
                 items = []
                 for idx,row in enumerate(records):
@@ -2022,7 +2055,7 @@ def evaluation_workspace():
                 if token not in worker.cache or worker.cache[token].get("status") == "Running":
                     work.append((token,row))
         if work:
-            worker.launch(work,engine,endpoint,key,timeout,response_mode,api_type,model,system_prompt,ev_policy)
+            worker.launch(work,evaluator_engine,endpoint,key,timeout,response_mode,api_type,model,system_prompt,ev_policy)
     return auto_tick
 
 @st.fragment(run_every=2)
