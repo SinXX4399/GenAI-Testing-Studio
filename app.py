@@ -1598,7 +1598,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.8</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.3.9</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1619,7 +1619,25 @@ def evaluation_workspace():
         with st.container(border=True):
             st.markdown("**Scoring configuration**")
             profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
-            include_reference = st.checkbox("Include Reference in Evaluation", True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
+            st.markdown("""
+            <style>
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .reference-scoring-banner) {
+                background: #f0eafa;
+                border: 2px solid #a18acb;
+                border-radius: 14px;
+                padding: 16px;
+            }
+            .reference-scoring-banner {color:#40305d;font-size:1.15rem;font-weight:750;letter-spacing:.015em;}
+            .reference-scoring-detail {color:#594871;font-size:.88rem;margin-top:4px;}
+            </style>
+            """, unsafe_allow_html=True)
+            with st.container(border=True):
+                st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference accuracy contributes to the final evaluation score.</div>', unsafe_allow_html=True)
+                include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
+                if include_reference:
+                    st.markdown('<div style="background:#ded1f5;color:#40305d;border-radius:8px;padding:10px 14px;font-weight:700;">● ENABLED — Answer + Reference scoring</div>', unsafe_allow_html=True)
+                else:
+                    st.markdown('<div style="background:#fff;color:#40305d;border:1px solid #a18acb;border-radius:8px;padding:10px 14px;font-weight:700;">○ DISABLED — Answer only · Reference weight 0%</div>', unsafe_allow_html=True)
             weight_columns = st.columns(5)
             raw_weights = {n: weight_columns[i].number_input(n.replace("_"," ").title(), 0, 100, profiles[profile][i], key="ev_weight_"+profile+n, disabled=(n == "reference_accuracy" and not include_reference)) for i,n in enumerate(names)}
             weights = dict(raw_weights)
