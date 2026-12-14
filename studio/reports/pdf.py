@@ -23,7 +23,7 @@ def local_pdf_browser():
     candidates.extend([Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"), Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")])
     return next((str(p) for p in candidates if p.is_file()), None)
 
-def print_report_html(html):
+def print_report_html(html, timeout=180):
     """Render self-contained local HTML without requiring Playwright on Windows."""
     import tempfile
     import subprocess
@@ -35,7 +35,7 @@ def print_report_html(html):
             src, dest = root/"report.html", root/"report.pdf"
             src.write_text(html.replace("<head>", "<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:\">",1), encoding="utf-8")
             try:
-                proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--no-pdf-header-footer", "--user-data-dir="+str(root/"profile"), "--print-to-pdf="+str(dest), src.as_uri()], capture_output=True, timeout=180, check=False)
+                proc = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--no-pdf-header-footer", "--user-data-dir="+str(root/"profile"), "--print-to-pdf="+str(dest), src.as_uri()], capture_output=True, timeout=timeout, check=False)
                 if dest.is_file():
                     data = dest.read_bytes()
                     if data.startswith(b"%PDF"):
@@ -50,7 +50,7 @@ def print_report_html(html):
             try:
                 page = instance.new_page()
                 page.route("**/*", lambda route: route.abort())
-                page.set_content(html, wait_until="load")
+                page.set_content(html, wait_until="load", timeout=timeout*1000)
                 page.evaluate("document.fonts.ready")
                 return page.pdf(format="A4", print_background=True, prefer_css_page_size=True)
             finally:
@@ -100,7 +100,14 @@ def dashboard_pdf(report, engine, include_reference, threshold, scope, smooth, w
     html.append("</body></html>")
     return print_report_html("".join(html))
 
-def build_card_pdf(cards, weights):
+def build_card_pdf(cards, weights, compact=False):
+    if compact:
+        from studio.reports.compact_pdf import build_compact_card_html, verify_page_count
+        cards = list(cards)
+        if not cards:
+            raise ValueError("No cards selected for PDF export.")
+        data = print_report_html(build_compact_card_html(cards, weights), timeout=max(180, len(cards)*2))
+        return verify_page_count(data, len(cards))
     # Installed Edge/Chrome or optional Playwright renders Thai and paginated HTML.
     from html import escape
     from math import pi

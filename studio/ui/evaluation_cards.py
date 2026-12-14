@@ -25,13 +25,20 @@ def render_cards(output, cache, fingerprint, records, build_report, weights, nam
         elif pdf_mode == "By result":
             verdicts = st.multiselect("Results",["Pass","Not pass","Review required","Error"],default=["Pass"],key="ev_pdf_verdicts")
             pdf_indices = [i for i,c in enumerate(output) if c.get("display_result") in verdicts]
+        if pdf_mode == "All evaluated cards":
+            compact = True
+            st.info("Compact PDF: exactly one A4 page per card. Long text is excerpted; export Excel or individual Detailed PDF for full content.")
+        else:
+            compact = st.radio("PDF layout", ["Detailed", "Compact (1 page per card)"], index=0 if pdf_mode=="Current card" else 1, key="ev_pdf_layout_"+pdf_mode) != "Detailed"
+            if compact:
+                st.caption("Compact PDF uses excerpts; full content is available in Excel or Detailed PDF.")
         st.caption(f"{len(pdf_indices)} card(s) · A4 PDF / Excel · local processing")
         if pdf_indices:
             def selected_export_cards():
                 _, latest, fresh_cache = build_report()
                 return [(latest[i],fresh_cache.get(fingerprint(records[i]),{}).get("result",{})) for i in pdf_indices]
             pdf_col,xlsx_col = st.columns(2)
-            pdf_col.download_button("Export PDF",data=lambda: build_card_pdf(selected_export_cards(),weights),file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
+            pdf_col.download_button("Export PDF",data=lambda: build_card_pdf(selected_export_cards(),weights,compact=compact),file_name="evaluation_report_cards.pdf",mime="application/pdf",key="ev_pdf_export",on_click="ignore")
             xlsx_col.download_button("Export Excel",data=lambda: cards_excel(selected_export_cards(),weights),file_name="evaluation_report_cards.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="ev_cards_excel",on_click="ignore")
             st.caption("PDF uses installed Edge/Chrome when available; Playwright is an optional fallback.")
         else:
