@@ -995,7 +995,9 @@ REFERENCE_DISABLED_INSTRUCTION = (
     "for all scores, key points, critical_mismatch, review_required, missing_points, incorrect_points, reasons and summary. "
     "Evaluate substantive answer content against Ground Truth only. "
     "Legal provisions or document requirements that are substantive parts of the expected answer still count. "
-    "Do not extract citation-only key points. Set reference_accuracy to null. "
+    "Exclude citation-only points from Ground Truth key points. If a citation-only AI point is extracted, classify it REF with gt_id=null, never omit its AI ID. "
+    "Every declared GT and AI ID must appear exactly once in point_by_point_analysis, including REF and NEUTRAL. "
+    "Set reference_accuracy to null. "
     "Keep the remaining JSON schema unchanged."
 )
 
@@ -1008,8 +1010,8 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
             values[field] = "ไม่มี"
     if not include_reference:
         # Keep the seven-field Softnix API contract; never transmit reference field contents.
-        values["expected_reference"] = REFERENCE_DISABLED_INSTRUCTION
-        values["generated_reference"] = "ไม่มี (reference evaluation disabled)"
+        values["expected_reference"] = "ไม่มี"
+        values["generated_reference"] = "ไม่มี"
     if api_type == "OpenAI Compatible API":
         prompt = (
             f"Number: {values['number']}\n\n"
@@ -1031,6 +1033,17 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
                 prompt += "\nTP/PARTIAL require both IDs; FN requires GT ID and null AI ID; FP/REF/NEUTRAL require null GT ID and an AI ID. Classify every declared GT and AI ID exactly once. Do not invent IDs or change the ground truth to pass validation."
         return openai_endpoint(endpoint), {"model":model.strip(),"messages":[{"role":"user","content":prompt}],"stream":response_mode=="streaming"}
     values["generation_status"] = "running"
+    # Structured Softnix requests have no separate instruction field. Put control
+    # instructions outside the answer text and clearly distinguish them from the question.
+    instructions = []
+    if not include_reference:
+        instructions.append(REFERENCE_DISABLED_INSTRUCTION)
+    if repair_note:
+        instructions.append("Return a fresh complete valid JSON object. Previous validation error: " + str(repair_note)[:1000])
+        if engine == "Hybrid NLG":
+            instructions.append("Classify every declared GT and AI ID exactly once. TP/PARTIAL require both IDs; FN requires GT ID and null AI ID; FP/REF/NEUTRAL require null GT ID and AI ID. Do not invent IDs or change substantive ground truth.")
+    if instructions:
+        values["question"] += "\n\n[Evaluator control instructions — not part of the question or ground truth]\n" + "\n".join(instructions)
     request_url = endpoint.strip().rstrip("/")
     if request_url.endswith("/chat-messages"):
         request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
@@ -1629,7 +1642,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.2</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.3</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1810,7 +1823,7 @@ def evaluation_workspace():
     def fingerprint(row):
         parts = [evaluator_engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row]
         if not include_reference:
-            parts.append("answer_only_v1")
+            parts.append("answer_only_v2")
         return json.dumps(parts, sort_keys=True, ensure_ascii=False)
     imported_by_token = {fingerprint(records[idx]): (pos,is_error) for idx,(pos,is_error) in imported_evaluations.items()}
     eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
