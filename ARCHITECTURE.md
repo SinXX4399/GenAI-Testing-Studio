@@ -1,18 +1,15 @@
-# Modular architecture (2.5.0)
+# Modular architecture (2.5.1)
 
-Run from the repository root: `python -m streamlit run app.py`.
+Run: `python -m streamlit run app.py`.
 
-- `app.py`: composition root and Streamlit page setup.
-- `studio/core`: shared API protocol, answer parsing, retry and error handling.
-- `studio/generation`: workbook import/export and batch generation worker.
-- `studio/evaluation`: key-point validation, evaluator requests and background worker.
-- `studio/reports`: report formatting, summary data, PDF and Excel exporters.
-- `studio/ui`: Streamlit widgets, generation controls, evaluation workspace, report cards and live status.
-- `tests`: offline regression tests.
+- UI: configuration, source, overview, results and cards are separate modules; evaluation.py composes them.
+- Evaluation: client, validation, scoring, controller, models, snapshot repository and report builder are separate from Streamlit.
+- Reports: PDF, Excel, evaluation workbook, summary data and formatting.
+- Core: API protocol, retry/error policy, answer parsing, safe event logging.
+- Assets: external evaluation CSS. Existing logo and mascot paths are retained.
+- Tests: offline regression checks; CI on Windows/Linux and Python 3.11/3.13.
 
-Existing UI keys, scoring formulas, API payloads and checkpoint locations are intentionally retained. The evaluation workspace remains a controller for its nested UI fragments; further decomposition can be done independently once regression coverage is established.
-
-## Local checks
+The snapshot repository retains the existing in-memory cache and checkpoint design; it is not a database implementation. Existing UI keys, request formats, scoring rules and Excel compatibility are intentionally retained. Runtime UI and actual endpoint/PDF tests remain required before production deployment.
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -20,5 +17,3 @@ python -m compileall -q app.py studio tests
 python -m unittest discover -s tests -v
 python -m streamlit run app.py
 ```
-
-Validate real API generation and evaluation, Excel resume, live UI refresh and both PDF/Excel exports before merging. No live API credentials are needed for the unit tests.

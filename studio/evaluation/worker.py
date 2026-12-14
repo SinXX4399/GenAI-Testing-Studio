@@ -8,6 +8,9 @@ from pathlib import Path
 from studio.core.errors import FATAL_API_ERRORS, retry_diagnostics, EvaluationJSONError, retry_kind, safe_error, retry_delay
 from studio.evaluation.client import evaluate_one
 
+import logging
+logger = logging.getLogger(__name__)
+
 class EvaluationWorker:
     def __init__(self):
         self.lock = threading.RLock()
@@ -38,6 +41,7 @@ class EvaluationWorker:
             self.checkpoint_error = str(exc)
 
     def launch(self, work, engine, endpoint, key, timeout, response_mode="blocking", api_type="Softnix Default API", model="", system_prompt="", policy=None, include_reference=True):
+        logger.info("Evaluation batch started; questions=%d", len(work))
         policy = policy or dict(max_retries=2,delay=5,backoff=True,repair=True)
         if api_type != "OpenAI Compatible API":
             response_mode = "streaming"

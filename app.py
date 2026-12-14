@@ -4,6 +4,8 @@ import streamlit as st
 
 def main():
     st.set_page_config(page_title="GenAI Testing Studio", page_icon="🧪", layout="wide")
+    from studio.core.logging import configure_logging
+    configure_logging()
     from studio.ui.generation import render_generation_controls, dashboard, testing_export
     from studio.ui.evaluation import evaluation_workspace
     from studio.ui.live_status import live_status

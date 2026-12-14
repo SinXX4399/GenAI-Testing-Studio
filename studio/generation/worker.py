@@ -11,6 +11,9 @@ from studio.core.api import read_stream, read_openai_stream, openai_messages
 from studio.core.answers import clean_status_text, response_failure, check_api_error, review_reason, split_answer, format_references
 from studio.generation.workbook import imported_testing_row, export
 
+import logging
+logger = logging.getLogger(__name__)
+
 class Job:
     def __init__(self, questions, source_columns, source_rows, source_indices, resume=False, retry_statuses=()):
         self.rows = [dict(question=q, answer="", references="", source_documents="", raw_answer="", seconds=0, status="Pending", error="") for q in questions]
@@ -45,6 +48,7 @@ class Job:
         tmp.replace(self.path)
 
     def run(self, url, key, model, timeout, delay, mode, identity, streaming, system_prompt="", policy=None):
+        logger.info("Generation batch started; questions=%d", len(self.rows))
         self.failure = ""
         self.run_errors = 0
         self.consecutive_failures.clear()
