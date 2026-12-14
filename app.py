@@ -1642,7 +1642,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.4</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.5</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1976,15 +1976,19 @@ def evaluation_workspace():
                 trend["_position"] = range(len(trend))
                 trend["Question"] = trend["number"].astype(str)
                 labels = {"precision":"Precision", "recall":"Recall", "f1_score":"F1 Score"}
-                plot = trend.rename(columns=labels).melt(id_vars=["_position","Question"], value_vars=list(labels.values()), var_name="Metric", value_name="Score")
-                line = alt.Chart(plot).mark_line(point=len(trend) <= 100).encode(
-                    x=alt.X("Question:O", sort=alt.SortField(field="_position", order="ascending"), title="Question No.", axis=alt.Axis(labelOverlap=True)),
-                    y=alt.Y("Score:Q", scale=alt.Scale(domain=[0,100]), title="Score (%)"),
-                    color=alt.Color("Metric:N", scale=alt.Scale(domain=["Precision","Recall","F1 Score"], range=["#3979C3","#169B76","#8155BC"]), legend=alt.Legend(orient="top")),
-                    order=alt.Order("_position:Q"),
-                    tooltip=["Question:O","Metric:N",alt.Tooltip("Score:Q",format=".2f")]
-                ).properties(height=320)
-                st.altair_chart(line.interactive(bind_y=False), use_container_width=True)
+                colors = {"precision":"#3979C3", "recall":"#169B76", "f1_score":"#8155BC"}
+                for field in metrics:
+                    label = labels[field]
+                    with st.container(border=True):
+                        st.markdown(f"**{label} Trend**")
+                        plot = trend[["_position", "Question", field]].rename(columns={field:"Score"})
+                        line = alt.Chart(plot).mark_line(color=colors[field], point=len(trend) <= 100).encode(
+                            x=alt.X("Question:O", sort=alt.SortField(field="_position", order="ascending"), title="Question No.", axis=alt.Axis(labelOverlap=True)),
+                            y=alt.Y("Score:Q", scale=alt.Scale(domain=[0,100]), title="Score (%)"),
+                            order=alt.Order("_position:Q"),
+                            tooltip=["Question:O", alt.Tooltip("Score:Q", title=label+" (%)", format=".2f")]
+                        ).properties(height=260)
+                        st.altair_chart(line.interactive(bind_y=False), use_container_width=True, key=f"ev_trend_chart_{field}")
                 st.caption(f"{len(trend)} evaluated questions · Updates every 2 seconds · " + ("10-question moving average" if smooth else "Individual scores"))
         else:
             st.caption("Precision / Recall / F1 trend is available for Hybrid NLG and Key Point F1 only.")
