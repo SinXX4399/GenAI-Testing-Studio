@@ -989,13 +989,27 @@ def validate_hybrid(result, row):
     result["validation_repairs"] = repairs
     return result
 
-def build_evaluation_request(row, endpoint, api_type, model="", response_mode="blocking", engine="Hybrid NLG", system_prompt="", repair_note=""):
+REFERENCE_DISABLED_INSTRUCTION = (
+    "REFERENCE EVALUATION DISABLED / ไม่ประเมินเอกสารอ้างอิง: "
+    "Ignore expected/generated references and citation-only differences, including missing citations, "
+    "for all scores, key points, critical_mismatch, review_required, missing_points, incorrect_points, reasons and summary. "
+    "Evaluate substantive answer content against Ground Truth only. "
+    "Legal provisions or document requirements that are substantive parts of the expected answer still count. "
+    "Do not extract citation-only key points. Set reference_accuracy to null. "
+    "Keep the remaining JSON schema unchanged."
+)
+
+def build_evaluation_request(row, endpoint, api_type, model="", response_mode="blocking", engine="Hybrid NLG", system_prompt="", repair_note="", include_reference=True):
     fields = ("number","question","expected_answer","generated_answer",
               "expected_reference","generated_reference","generation_status")
     values = {field: "" if row.get(field) is None else str(row[field]) for field in fields}
     for field in ("expected_reference","generated_reference"):
         if not values[field].strip():
             values[field] = "ไม่มี"
+    if not include_reference:
+        # Keep the seven-field Softnix API contract; never transmit reference field contents.
+        values["expected_reference"] = REFERENCE_DISABLED_INSTRUCTION
+        values["generated_reference"] = "ไม่มี (reference evaluation disabled)"
     if api_type == "OpenAI Compatible API":
         prompt = (
             f"Number: {values['number']}\n\n"
@@ -1009,6 +1023,8 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
         # The remote evaluator owns the system prompt. Do not repeat it.
         if engine != "Hybrid NLG":
             prompt += "\n\nReturn independent correctness, completeness, reference_accuracy, relevance and consistency scores, flags, reason, missing_points and incorrect_points."
+        if not include_reference:
+            prompt += "\n\n" + REFERENCE_DISABLED_INSTRUCTION
         if repair_note:
             prompt += "\n\nReturn a fresh complete valid JSON object; the previous output failed validation.\nValidation error: " + str(repair_note)[:500]
             if engine == "Hybrid NLG":
@@ -1020,9 +1036,9 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
         request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
     return request_url, {"inputs":values,"response_mode":"streaming"}
 
-def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", on_progress=None, api_type="Softnix Default API", model="", system_prompt="", repair_note=""):
+def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", on_progress=None, api_type="Softnix Default API", model="", system_prompt="", repair_note="", include_reference=True):
     names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
-    request_url, payload = build_evaluation_request(row, endpoint, api_type, model, response_mode, engine, system_prompt, repair_note)
+    request_url, payload = build_evaluation_request(row, endpoint, api_type, model, response_mode, engine, system_prompt, repair_note, include_reference)
     is_openai = api_type == "OpenAI Compatible API"
     streaming = payload.get("stream",False) if is_openai else payload["response_mode"] == "streaming"
     key = key.strip()
@@ -1070,7 +1086,7 @@ def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", 
     if engine == "Hybrid NLG":
         result = validate_hybrid(result, row)
     for n in names:
-        if n == "reference_accuracy" and not row["expected_reference"].strip():
+        if n == "reference_accuracy" and (not include_reference or not row["expected_reference"].strip()):
             result[n] = None
             continue
         v = result.get(n)
@@ -1140,7 +1156,7 @@ class EvaluationWorker:
         except Exception as exc:
             self.checkpoint_error = str(exc)
 
-    def launch(self, work, engine, endpoint, key, timeout, response_mode="blocking", api_type="Softnix Default API", model="", system_prompt="", policy=None):
+    def launch(self, work, engine, endpoint, key, timeout, response_mode="blocking", api_type="Softnix Default API", model="", system_prompt="", policy=None, include_reference=True):
         policy = policy or dict(max_retries=2,delay=5,backoff=True,repair=True)
         if api_type != "OpenAI Compatible API":
             response_mode = "streaming"
@@ -1179,7 +1195,7 @@ class EvaluationWorker:
                     actual_mode = response_mode
                     for attempt in range(policy["max_retries"]+1):
                         try:
-                            result = evaluate_one(row, engine, endpoint, key, timeout, actual_mode, on_progress, api_type, model, system_prompt, repair_note)
+                            result = evaluate_one(row, engine, endpoint, key, timeout, actual_mode, on_progress, api_type, model, system_prompt, repair_note, include_reference)
                             entry = dict(status="Evaluated", result=result)
                             break
                         except Exception as exc:
@@ -1613,7 +1629,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.1</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.2</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1643,7 +1659,7 @@ def evaluation_workspace():
                 valid = True
                 st.markdown("**Final Score = F1 Score × 100**")
                 st.caption("Precision · Recall · F1 Score | Partial credit: 0.5 | No weighted criteria or reference score")
-                st.info("Uses the same validated key-point judgments as Hybrid NLG. Reference evidence is retained for inspection only.")
+                st.info("REFERENCE EVALUATION — DISABLED. Only substantive answer content is evaluated. References remain visible for inspection.")
             else:
                 profile = st.selectbox("Evaluation profile", list(profiles), key="ev_profile")
                 st.markdown("""
@@ -1659,8 +1675,8 @@ def evaluation_workspace():
                 </style>
                 """, unsafe_allow_html=True)
                 with st.container(border=True):
-                    st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference accuracy contributes to the final evaluation score.</div>', unsafe_allow_html=True)
-                    include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, reference accuracy is excluded from the final score. Reference evidence remains available.")
+                    st.markdown('<div class="reference-scoring-banner">REFERENCE EVALUATION</div><div class="reference-scoring-detail">Choose whether reference evidence is evaluated at all.</div>', unsafe_allow_html=True)
+                    include_reference = st.toggle("Include Reference in Evaluation", value=True, key="ev_include_reference", help="When disabled, references are excluded from evaluator inputs and must not affect scores or review flags.")
                     if include_reference:
                         st.markdown('<div style="background:#ded1f5;color:#40305d;border-radius:8px;padding:10px 14px;font-weight:700;">● ENABLED — Answer + Reference scoring</div>', unsafe_allow_html=True)
                     else:
@@ -1675,7 +1691,7 @@ def evaluation_workspace():
                     if valid:
                         # Normalize to 100 while preserving the relative answer weights.
                         weights = {n: round(w * 100 / total, 8) for n,w in weights.items()}
-                    st.caption("Reference excluded from scoring. Answer weights are automatically normalized to 100%.")
+                    st.caption("Reference evaluation disabled. Answer weights are automatically normalized to 100%.")
                     st.caption("Effective weights: " + " · ".join(f"{n.replace('_',' ').title()}: {w:.2f}%" for n,w in weights.items()))
                     if not valid:
                         st.error("At least one answer criterion must have a positive weight.")
@@ -1792,7 +1808,10 @@ def evaluation_workspace():
         worker = EvaluationWorker()
         st.session_state["evaluation_worker"] = worker
     def fingerprint(row):
-        return json.dumps([evaluator_engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row], sort_keys=True, ensure_ascii=False)
+        parts = [evaluator_engine, api_type, endpoint, model, hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(), hashlib.sha256(key.encode("utf-8")).hexdigest(), row]
+        if not include_reference:
+            parts.append("answer_only_v1")
+        return json.dumps(parts, sort_keys=True, ensure_ascii=False)
     imported_by_token = {fingerprint(records[idx]): (pos,is_error) for idx,(pos,is_error) in imported_evaluations.items()}
     eligible = [r for r in records if r["generation_status"] in ("Success", "Review") and r["expected_answer"].strip() and r["generated_answer"].strip()]
     with worker.lock:
@@ -1813,7 +1832,7 @@ def evaluation_workspace():
             with st.expander("Request Payload Preview (local, no API key)", expanded=False):
                 preview_rows = pending or errors or eligible
                 preview_row = preview_rows[0]
-                preview_url, preview_payload = build_evaluation_request(preview_row,endpoint,api_type,model,response_mode,evaluator_engine)
+                preview_url, preview_payload = build_evaluation_request(preview_row,endpoint,api_type,model,response_mode,evaluator_engine,include_reference=include_reference)
                 st.caption("Next candidate question: " + str(preview_row["number"]) + " · Preview contains workbook data. Do not share confidential content.")
                 parts = urlsplit(preview_url)
                 st.text("POST " + (parts.hostname or "") + parts.path)
@@ -1829,7 +1848,7 @@ def evaluation_workspace():
             worker.stop.set()
         if start_clicked or retry_clicked or test_clicked:
             work = errors if retry_clicked else pending[:1] if test_clicked else pending
-            worker.launch([(fingerprint(row),row) for row in work], evaluator_engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy)
+            worker.launch([(fingerprint(row),row) for row in work], evaluator_engine, endpoint, key, timeout, response_mode, api_type, model, system_prompt, ev_policy, include_reference=include_reference)
             st.info("Evaluation started. The live dashboard updates automatically.")
         evaluation_live_dashboard(worker, tuple(fingerprint(row) for row in eligible), imported_by_token)
         st.caption("Detailed reports and Excel exports are snapshots. Use Refresh reports for the latest results.")
@@ -2044,7 +2063,7 @@ def evaluation_workspace():
     with results_tab:
         if valid:
             st.download_button("Export Excel", data=build_export, file_name="evaluation_results.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="ev_export", on_click="ignore")
-        st.caption("Adjust weights to recalculate cached judgments without another API call. Local checkpoint is saved for recovery.")
+        st.caption("Adjust weights to recalculate cached judgments. Changing reference evaluation mode requires fresh judgments. Local checkpoint is saved for recovery.")
 
     def auto_tick():
         # Run automatic evaluation from the small live fragment, not from a full UI rerun.
@@ -2073,7 +2092,7 @@ def evaluation_workspace():
                 if token not in worker.cache or worker.cache[token].get("status") == "Running":
                     work.append((token,row))
         if work:
-            worker.launch(work,evaluator_engine,endpoint,key,timeout,response_mode,api_type,model,system_prompt,ev_policy)
+            worker.launch(work,evaluator_engine,endpoint,key,timeout,response_mode,api_type,model,system_prompt,ev_policy,include_reference=include_reference)
     return auto_tick
 
 @st.fragment(run_every=2)
