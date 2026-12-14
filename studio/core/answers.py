@@ -1,0 +1,66 @@
+"""core / answers."""
+
+import re
+from studio.core.errors import AIResponseError
+
+def clean_status_text(answer):
+    """Remove only the known leading AI progress message."""
+    return re.sub(
+        r"^\s*(?:\*\*)?🔍\ufe0f?[ \t]*Analyzing your question[. …]*(?:\*\*)?[ \t]*(?:\r?\n)*",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    )
+
+def response_failure(answer):
+    text = clean_status_text(answer).strip()
+    if not text:
+        return "Empty AI response"
+    # Detect actual error wording independently of apology or position.
+    if "เกิดข้อผิดพลาด" in text or re.search(r"\b(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
+        return answer.strip()[:1000]
+    return ""
+
+def check_api_error(data):
+    if isinstance(data, dict) and (data.get("error") or data.get("event") == "error" or data.get("status") in ("error", "failed")):
+        detail = data.get("error") or data.get("message") or data.get("detail") or "API returned an error status"
+        raise AIResponseError(str(detail)[:1000])
+
+def review_reason(answer):
+    text = answer.strip().lstrip("*# ").strip()
+    pattern = r"^(?:ขออภัย(?:ครับ|ค่ะ)?[\s,.:]*)?(?:คำถามนี้\s*ไม่สามารถตอบได้|ไม่สามารถตอบคำถามนี้ได้|ไม่พบข้อมูล(?:ในระบบ|ที่เกี่ยวข้อง)?|ข้อมูลไม่เพียงพอ(?:ที่จะตอบคำถาม)?|I cannot answer this question|No relevant information found)"
+    if re.match(pattern, text, re.I):
+        return text[:1000]
+    return ""
+
+def split_answer(answer):
+    """Separate an explicit reference section; retain original text otherwise."""
+    pattern = re.compile(
+        r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*|__)?"
+        r"(?:อ้างอิง|แหล่งอ้างอิง|เอกสารอ้างอิง|แหล่งที่มา|References|Sources|Citations)"
+        r"(?:\*\*|__)?[ \t]*(?:[:：][ \t]*(?:\*\*|__)?[ \t]*|(?=\r?$))",
+        re.MULTILINE | re.IGNORECASE,
+    )
+    matches = list(pattern.finditer(answer))
+    if matches:
+        match = matches[-1]
+        body = answer[:match.start()].rstrip()
+        refs = answer[match.end():].strip()
+        if body and refs:
+            return body, refs
+    return answer, ""
+
+def format_references(citations):
+    """List API-provided document names, not tool outputs or inferred sources."""
+    names = []
+    if not isinstance(citations, list):
+        return ""
+    for item in citations:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("document_name")
+        if isinstance(name, str):
+            name = name.strip()
+            if name and name.casefold() != "tools" and name not in names:
+                names.append(name)
+    return "\n".join(names)
