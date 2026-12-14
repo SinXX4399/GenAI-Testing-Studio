@@ -16,6 +16,8 @@ def main():
     testing_export()
     with st.expander("AI Evaluation Studio", expanded=False):
         auto_tick = evaluation_workspace()
+    from studio.ui.debug_inspector import render_debug_inspector
+    render_debug_inspector()
     live_status(auto_tick)
 
 

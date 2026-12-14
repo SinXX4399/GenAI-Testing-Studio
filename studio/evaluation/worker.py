@@ -1,5 +1,6 @@
 """evaluation / worker."""
 
+from studio.core.debug import DebugStore
 import json
 import time
 import uuid
@@ -15,6 +16,7 @@ class EvaluationWorker:
     def __init__(self):
         self.lock = threading.RLock()
         self.cache = {}
+        self.debug = DebugStore()
         self.thread = None
         self.stop = threading.Event()
         self.paused = False
@@ -80,12 +82,17 @@ class EvaluationWorker:
                     actual_mode = response_mode
                     for attempt in range(policy["max_retries"]+1):
                         try:
-                            result = evaluate_one(row, engine, endpoint, key, timeout, actual_mode, on_progress, api_type, model, system_prompt, repair_note, include_reference)
+                            result = evaluate_one(row, engine, endpoint, key, timeout, actual_mode, on_progress, api_type, model, system_prompt, repair_note, include_reference, self.debug, attempt+1)
                             entry = dict(status="Evaluated", result=result)
                             break
                         except Exception as exc:
                             kind = retry_kind(exc)
                             detail = safe_error(exc,key)
+                            with self.debug.lock:
+                                if self.debug.enabled and self.debug.records:
+                                    record = self.debug.records[-1]
+                                    if record['number'] == str(row['number']) and record['attempt'] == attempt+1:
+                                        record.update(error=detail,seconds=round(time.monotonic()-record['started'],2))
                             wait = retry_delay(exc,attempt,policy,repairs)
                             if wait is not None and kind in ("JSON Error","Schema Error","Count Mismatch","Key Point Error"):
                                 repairs += 1

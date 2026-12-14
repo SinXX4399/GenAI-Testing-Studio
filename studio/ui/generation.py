@@ -20,7 +20,7 @@ def render_generation_controls():
     else:
         st.caption("SOFTNIX")
     st.title("GenAI Testing Studio")
-    st.caption("Batch question testing · Local workspace · V2.5.0")
+    st.caption("Batch question testing · Local workspace · V2.5.4")
     job = st.session_state.get("job")
     active = bool(job and job.thread and job.thread.is_alive())
     with st.sidebar:
@@ -38,6 +38,7 @@ def render_generation_controls():
             st.caption("Enter a Model ID to enable testing.")
         timeout = st.number_input("Request timeout (seconds)", 5, 600, 300, disabled=active)
         delay = st.number_input("Delay between requests (seconds)", 0.0, 60.0, 1.0, disabled=active)
+        debug_enabled = st.checkbox('Enable Generator API Debug',key='gen_debug_enabled',disabled=active)
         st.subheader("Retry settings")
         gen_policy = retry_config("gen_retry",active)
         gen_policy["stream_fallback"] = st.checkbox("Fallback to blocking on stream failure",value=True,key="gen_stream_fallback",disabled=active or not streaming)
@@ -73,6 +74,7 @@ def render_generation_controls():
             st.error("Cannot read workbook: " + type(exc).__name__)
 
     def launch(job):
+        job.debug.configure(debug_enabled)
         job.stop.clear()
         job.service_label = model or "Waiting for service name from API"
         job.run_started = time.monotonic()

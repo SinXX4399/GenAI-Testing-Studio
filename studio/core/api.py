@@ -3,13 +3,15 @@
 import json
 from studio.core.errors import AIResponseError
 
-def read_stream(response, on_progress=None, on_chunk=None):
+def read_stream(response, on_progress=None, on_chunk=None, on_event=None):
     """Experimental SSE adapter; require an explicit completion event."""
     chunks = []
     metadata = {}
     complete = False
     response.encoding = "utf-8"
     for line in response.iter_lines(decode_unicode=True):
+        if on_event and line:
+            on_event(line)
         if line and on_progress:
             on_progress("Receiving stream", sum(map(len, chunks)))
         if not line or not line.startswith("data:"):
@@ -51,7 +53,7 @@ def openai_endpoint(url, resource="chat/completions"):
             break
     return url + "/" + resource
 
-def read_openai_stream(response, on_progress=None, on_chunk=None):
+def read_openai_stream(response, on_progress=None, on_chunk=None, on_event=None):
     response.encoding = "utf-8"
     chunks = []
     model = ""
@@ -59,6 +61,8 @@ def read_openai_stream(response, on_progress=None, on_chunk=None):
     complete = False
     chars = 0
     for line in response.iter_lines(decode_unicode=True):
+        if on_event and line:
+            on_event(line)
         if not line or not line.startswith("data:"):
             continue
         payload = line[5:].strip()

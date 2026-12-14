@@ -35,6 +35,7 @@ def evaluation_workspace():
             st.warning("3 consecutive evaluation errors. One more error will stop evaluation.")
     config_tab, overview_tab, results_tab, cards_tab = st.tabs(["Configuration", "Overview", "Testing Results", "Report Cards"])
     with config_tab:
+        debug_enabled = st.checkbox('Enable Evaluator API Debug',key='ev_debug_enabled',disabled=bool(existing_worker and existing_worker.thread and existing_worker.thread.is_alive()))
         settings = render_configuration(existing_worker)
         engine, pure_f1, evaluator_engine, names, profile, include_reference, weights, valid, threshold, critical, api_type, is_openai, endpoint, key, model, system_prompt, timeout, response_mode, ev_policy, mode = (settings.engine, settings.pure_f1, settings.evaluator_engine, settings.names, settings.profile, settings.include_reference, settings.weights, settings.valid, settings.threshold, settings.critical, settings.api_type, settings.is_openai, settings.endpoint, settings.key, settings.model, settings.system_prompt, settings.timeout, settings.response_mode, settings.ev_policy, settings.mode)
         selected_source = render_source(pure_f1, include_reference, settings)
@@ -45,6 +46,7 @@ def evaluation_workspace():
     if worker is None:
         worker = EvaluationWorker()
         st.session_state["evaluation_worker"] = worker
+    worker.debug.configure(debug_enabled)
     # Fixed input rows and imported evidence are immutable during this workspace run.
     known_tokens = {id(row): evaluation_fingerprint(row, evaluator_engine, api_type, endpoint, model, system_prompt, key, include_reference) for row in records}
     def fingerprint(row):

@@ -1,5 +1,6 @@
 """generation / worker."""
 
+from studio.core.debug import DebugStore
 import json
 import time
 import uuid
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 class Job:
     def __init__(self, questions, source_columns, source_rows, source_indices, resume=False, retry_statuses=()):
+        self.debug = DebugStore()
         self.rows = [dict(question=q, answer="", references="", source_documents="", raw_answer="", seconds=0, status="Pending", error="") for q in questions]
         for row, idx in zip(self.rows, source_indices):
             row["source_index"] = idx
@@ -89,20 +91,30 @@ class Job:
                     with self.lock:
                         row.update(retry_count=attempt,attempt_started=attempt_started,retry_at=None,response_mode="streaming" if attempt_stream else "blocking",received_chars=0)
                         self.request_phase = ("Retrying "+str(attempt)+"/"+str(policy["max_retries"])+" — " if attempt else "") + "Waiting for AI response ("+row["response_mode"]+")"
+                    trace = None
                     try:
                         http_status = None
                         if mode == "Softnix Default API":
                             payload["response_mode"] = "streaming" if attempt_stream else "blocking"
                         else:
                             payload["stream"] = attempt_stream
+                        trace = self.debug.begin(question_number,attempt+1,url,headers,payload,key)
                         with requests.post(url, headers=headers, json=payload, timeout=timeout, allow_redirects=False, stream=attempt_stream) as response:
                             http_status = response.status_code
+                            if trace:
+                                trace.set(status=http_status)
+                                if http_status != 200:
+                                    trace.set(response=response.text[:200000])
                             if http_status != 200:
                                 raise RetryHTTPError.from_response(response,key)
                             if attempt_stream and "text/event-stream" in response.headers.get("Content-Type", "").lower():
-                                data = read_stream(response,on_chunk=on_chunk) if mode == "Softnix Default API" else read_openai_stream(response,on_chunk=on_chunk)
+                                data = read_stream(response,on_chunk=on_chunk,on_event=trace.event if trace else None) if mode == "Softnix Default API" else read_openai_stream(response,on_chunk=on_chunk,on_event=trace.event if trace else None)
                             else:
+                                if trace:
+                                    trace.set(response=response.text[:200000])
                                 data = response.json()
+                        if trace:
+                            trace.set(response=data)
                         check_api_error(data)
                         answer = data["answer"] if mode == "Softnix Default API" else data["choices"][0]["message"]["content"]
                         if not isinstance(answer, str):
@@ -110,11 +122,17 @@ class Job:
                         if answer.strip():
                             last_raw_answer = answer
                             last_answer, last_references = split_answer(clean_status_text(answer))
+                        if trace:
+                            trace.set(answer=answer,parsed=dict(answer=last_answer,references=last_references),metadata={k:data.get(k) for k in ('model','model_name','service_name','usage','usage_metadata','citations','conversation_id')})
                         failure = response_failure(answer)
                         if failure:
                             raise AIResponseError(failure)
+                        if trace:
+                            trace.finish()
                         break
                     except Exception as exc:
+                        if trace:
+                            trace.finish(safe_error(exc,key))
                         kind = retry_kind(exc)
                         detail = safe_error(exc,key)
                         wait = retry_delay(exc,attempt,policy,repairs)

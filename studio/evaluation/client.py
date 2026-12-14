@@ -67,7 +67,7 @@ def build_evaluation_request(row, endpoint, api_type, model="", response_mode="b
         request_url = request_url[:-len("/chat-messages")] + "/completion-messages"
     return request_url, {"inputs":values,"response_mode":"streaming"}
 
-def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", on_progress=None, api_type="Softnix Default API", model="", system_prompt="", repair_note="", include_reference=True):
+def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", on_progress=None, api_type="Softnix Default API", model="", system_prompt="", repair_note="", include_reference=True, debug=None, attempt=1):
     names = ["correctness", "completeness", "reference_accuracy", "relevance", "consistency"]
     request_url, payload = build_evaluation_request(row, endpoint, api_type, model, response_mode, engine, system_prompt, repair_note, include_reference)
     is_openai = api_type == "OpenAI Compatible API"
@@ -75,21 +75,30 @@ def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", 
     key = key.strip()
     headers = {"Authorization":"Bearer "+key,"Content-Type":"application/json"}
     body = json.dumps(payload,ensure_ascii=False,allow_nan=False).encode("utf-8")
+    trace = debug.begin(row['number'],attempt,request_url,headers,payload,key) if debug else None
     with requests.post(request_url, headers=headers, data=body, timeout=timeout, stream=streaming, allow_redirects=False) as response:
         response.encoding = "utf-8"
+        if trace:
+            trace.set(status=response.status_code)
+            if response.status_code != 200:
+                trace.set(response=response.text[:200000])
         if response.status_code != 200:
             raise RetryHTTPError.from_response(response,key)
         content_type = response.headers.get("Content-Type","").lower()
         if streaming and "application/json" not in content_type and "html" not in content_type:
             try:
-                data = read_openai_stream(response,on_progress) if is_openai else read_stream(response,on_progress=on_progress)
+                data = read_openai_stream(response,on_progress,on_event=trace.event if trace else None) if is_openai else read_stream(response,on_progress=on_progress,on_event=trace.event if trace else None)
             except json.JSONDecodeError as exc:
                 raise EvaluationJSONError("Streaming event JSON",exc,exc.doc) from exc
         else:
             try:
+                if trace:
+                    trace.set(response=response.text[:200000])
                 data = response.json()
             except json.JSONDecodeError as exc:
                 raise EvaluationJSONError("API response JSON",exc,exc.doc) from exc
+        if trace:
+            trace.set(response=data)
         check_api_error(data)
         if is_openai:
             answer = data["choices"][0]["message"]["content"]
@@ -109,6 +118,8 @@ def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", 
             raise ValueError("Evaluator response content is not text")
         if on_progress:
             on_progress("Validating JSON", len(answer))
+        if trace:
+            trace.set(answer=answer,metadata={k:data.get(k) for k in ('model','model_name','service_name','usage','usage_metadata','citations','conversation_id')})
         raw = clean_status_text(answer).strip()
     try:
         result = parse_evaluation_json(raw)
@@ -134,6 +145,9 @@ def evaluate_one(row, engine, endpoint, key, timeout, response_mode="blocking", 
     for n in ("missing_points","incorrect_points"):
         if not isinstance(result.get(n),list) or not all(isinstance(x,str) for x in result[n]):
             raise ValueError("Invalid list: "+n)
+    if trace:
+        trace.set(parsed=result)
+        trace.finish()
     result["evaluator_model"] = data.get("model_name") or data.get("model") or model
     return result
 
