@@ -1642,7 +1642,7 @@ def evaluation_workspace():
     .evaluation-answer-heading {background:#eee9f8;color:#40305d;padding:12px;border-radius:8px;font-weight:600;}
     .evaluation-section-heading {color:#40305d;font-weight:700;font-size:1.1rem;margin-bottom:4px;}
     </style>
-    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.3</div>
+    <div class="evaluation-studio-heading"><span class="evaluation-studio-icon">✦</span>AI Evaluation Studio · V2.4.4</div>
     """, unsafe_allow_html=True)
     existing_worker = st.session_state.get("evaluation_worker")
     if existing_worker is not None:
@@ -1923,8 +1923,10 @@ def evaluation_workspace():
     report, output, cache = build_report()
     if report.empty:
         return
-    scored = report[report["evaluation_score"].notna()]
-    with overview_tab:
+    @st.fragment(run_every=2)
+    def live_overview_report():
+        report, _, _ = build_report()
+        scored = report[report["evaluation_score"].notna()]
         a,b,c = st.columns(3)
         a.metric("Evaluated", str(sum(report["evaluation_status"]=="Evaluated"))+" / "+str(len(report)))
         b.metric("Average score", f"{scored['evaluation_score'].mean():.2f}" if len(scored) else "—")
@@ -1948,6 +1950,46 @@ def evaluation_workspace():
                 avg = report[n].dropna()
                 col.metric("Average "+n, f"{avg.mean():.2%}" if len(avg) else "—")
             st.dataframe(pd.DataFrame([{n:report[n].sum() for n in ("tp","partial","fp","fn","ref","neutral")}]), hide_index=True)
+        if evaluator_engine == "Hybrid NLG":
+            import altair as alt
+            st.subheader("Precision, Recall & F1 Score Trend")
+            metrics = ["precision", "recall", "f1_score"]
+            trend = report.loc[report["evaluation_status"] == "Evaluated", ["number", *metrics]].copy()
+            for field in metrics:
+                trend[field] = pd.to_numeric(trend[field], errors="coerce")
+            trend = trend.dropna(subset=metrics)
+            trend["_number_sort"] = pd.to_numeric(trend["number"], errors="coerce")
+            trend = trend.sort_values("_number_sort", kind="stable", na_position="last")
+            controls = st.columns(2)
+            with controls[0]:
+                scope = st.selectbox("Trend range", ["All evaluated questions", "Latest 100 questions"], key="ev_trend_scope")
+            with controls[1]:
+                smooth = st.checkbox("Moving average (10 evaluated questions)", value=False, key="ev_trend_smooth")
+            if trend.empty:
+                st.info("The trend will appear when the first question is evaluated.")
+            else:
+                trend[metrics] = trend[metrics] * 100
+                if smooth:
+                    trend[metrics] = trend[metrics].rolling(10, min_periods=1).mean()
+                if scope == "Latest 100 questions":
+                    trend = trend.tail(100)
+                trend["_position"] = range(len(trend))
+                trend["Question"] = trend["number"].astype(str)
+                labels = {"precision":"Precision", "recall":"Recall", "f1_score":"F1 Score"}
+                plot = trend.rename(columns=labels).melt(id_vars=["_position","Question"], value_vars=list(labels.values()), var_name="Metric", value_name="Score")
+                line = alt.Chart(plot).mark_line(point=len(trend) <= 100).encode(
+                    x=alt.X("Question:O", sort=alt.SortField(field="_position", order="ascending"), title="Question No.", axis=alt.Axis(labelOverlap=True)),
+                    y=alt.Y("Score:Q", scale=alt.Scale(domain=[0,100]), title="Score (%)"),
+                    color=alt.Color("Metric:N", scale=alt.Scale(domain=["Precision","Recall","F1 Score"], range=["#3979C3","#169B76","#8155BC"]), legend=alt.Legend(orient="top")),
+                    order=alt.Order("_position:Q"),
+                    tooltip=["Question:O","Metric:N",alt.Tooltip("Score:Q",format=".2f")]
+                ).properties(height=320)
+                st.altair_chart(line.interactive(bind_y=False), use_container_width=True)
+                st.caption(f"{len(trend)} evaluated questions · Updates every 2 seconds · " + ("10-question moving average" if smooth else "Individual scores"))
+        else:
+            st.caption("Precision / Recall / F1 trend is available for Hybrid NLG and Key Point F1 only.")
+    with overview_tab:
+        live_overview_report()
     @st.fragment(run_every=2)
     def live_results_table():
         report, _, _ = build_report()
