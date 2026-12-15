@@ -1,6 +1,7 @@
 """ui / generation."""
 
 import base64
+from io import BytesIO
 from PIL import Image
 import time
 import threading
@@ -13,6 +14,18 @@ from studio.generation.workbook import RESULT_ALIASES, find_column, imported_tes
 from studio.generation.worker import Job
 from studio.ui.controls import retry_config, model_picker
 
+@st.cache_data(show_spinner=False, max_entries=4)
+def workbook_sheet_names(content):
+    with pd.ExcelFile(BytesIO(content), engine="openpyxl") as book:
+        return book.sheet_names
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def load_question_sheet(content, sheet):
+    with pd.ExcelFile(BytesIO(content), engine="openpyxl") as book:
+        return book.parse(sheet)
+
+
 def render_generation_controls():
     logo = PROJECT_ROOT / "softnix-logo.png"
     if logo.exists():
@@ -20,7 +33,7 @@ def render_generation_controls():
     else:
         st.caption("SOFTNIX")
     st.title("GenAI Testing Studio")
-    st.caption("Batch question testing · Local workspace · V2.5.4")
+    st.caption("Batch question testing · Local workspace · V2.5.5")
     job = st.session_state.get("job")
     active = bool(job and job.thread and job.thread.is_alive())
     with st.sidebar:
@@ -52,11 +65,17 @@ def render_generation_controls():
     source_columns, source_rows, source_indices = [], [], []
     if uploaded:
         try:
-            book = pd.ExcelFile(uploaded, engine="openpyxl")
-            sheet = st.selectbox("Worksheet", book.sheet_names, disabled=active)
-            df = book.parse(sheet)
+            content = uploaded.getvalue()
+            with st.spinner("Reading workbook sheet names..."):
+                sheets = workbook_sheet_names(content)
+            sheet = st.selectbox("Worksheet", sheets, disabled=active)
+            with st.spinner("Loading worksheet — large Excel files may take longer..."):
+                df = load_question_sheet(content, sheet)
+            if not len(df.columns):
+                st.warning("This worksheet has no readable columns. Select another worksheet.")
             if len(df.columns):
-                column = st.selectbox("Question column", list(df.columns), disabled=active)
+                default_question = find_column(list(df.columns), ("question","คำถาม","questions"))
+                column = st.selectbox("Question column", list(df.columns), index=default_question if default_question is not None else 0, disabled=active)
                 source_columns = [str(c) for c in df.columns]
                 source_rows = df.astype(object).where(pd.notna(df), None).values.tolist()
                 source_indices = [i for i, q in enumerate(df[column]) if pd.notna(q) and str(q).strip()]
@@ -69,9 +88,11 @@ def render_generation_controls():
                     remaining = sum(x["status"] == "Pending" or x["status"] in resume_retry_statuses for x in imported)
                     st.info(f"{len(imported)-remaining} existing results preserved · {remaining} questions to run")
                 st.caption(f"{len(questions)} questions loaded")
-                st.dataframe(df.head(5), use_container_width=True)
+                preview = df.head(5).copy()
+                preview = preview.map(lambda v: v[:500] + "…" if isinstance(v,str) and len(v)>500 else v)
+                st.dataframe(preview, use_container_width=True)
         except Exception as exc:
-            st.error("Cannot read workbook: " + type(exc).__name__)
+            st.error("Cannot read workbook: " + type(exc).__name__ + ": " + str(exc)[:300])
 
     def launch(job):
         job.debug.configure(debug_enabled)
