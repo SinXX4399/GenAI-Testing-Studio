@@ -34,12 +34,16 @@ def imported_testing_row(columns, original):
     answer = values["answer"]
     status = values["status"].strip().casefold()
     known = {"success":"Success","fail":"Fail","failed":"Fail","error":"Error","review":"Review","review required":"Review"}
+    failure = response_failure(answer) if answer.strip() and (status == "success" or status not in known) else ""
     if not answer.strip():
         resolved = "Pending"
+    elif failure:
+        resolved = "Fail"
+        values["reason"] = values["reason"] or failure
     elif status in known:
         resolved = known[status]
     else:
-        resolved = "Fail" if response_failure(answer) else "Review" if review_reason(answer) else "Success"
+        resolved = "Review" if review_reason(answer) else "Success"
     return dict(answer=answer,references=values["references"],status=resolved,error=values["reason"])
 
 def export(rows, source_columns=None, source_rows=None):
