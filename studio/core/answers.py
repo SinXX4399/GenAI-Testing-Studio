@@ -16,6 +16,19 @@ def response_failure(answer):
     text = clean_status_text(answer).strip()
     if not text:
         return "Empty AI response"
+    # Match service notices at the start, preserving explanatory answers.
+    compact = re.sub(r"[\s*_#\u200b\ufeff]+", "", text).lower()
+    if re.match(
+        r"^(?:ขออภัย(?:ครับ|ค่ะ)?[,.!]?)?(?:ขณะนี้|ตอนนี้)?(?:"
+        r"ไม่สามารถเชื่อมต่อบริการaiได้ชั่วคราว|"
+        r"ระบบ(?:กำลัง)?(?:ขัดข้อง(?:ชั่วคราว|เล็กน้อย)|"
+        r"มีปัญหา(?:การตั้งค่าภายใน|ภายในชั่วคราว|เล็กน้อยจากฝั่งของเรา)|"
+        r"มีการตั้งค่าซ้ำกันทำให้ใช้งานไม่ได้)|"
+        r"กรุณาลอง(?:ส่งข้อความ)?ใหม่อีกครั้ง(?:ในอีกสักครู่|สักครู่|ในภายหลัง)"
+        r"(?:หากยัง(?:ใช้งาน|ใช้)ไม่ได้กรุณา|หรือ)ติดต่อผู้ดูแลระบบ)",
+        compact,
+    ):
+        return answer.strip()[:1000]
     # Detect actual error wording independently of apology or position.
     if "เกิดข้อผิดพลาด" in text or re.search(r"\b(?:an error occurred while processing|internal server error|service unavailable|gateway timeout)\b", text, re.I):
         return answer.strip()[:1000]
