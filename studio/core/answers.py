@@ -14,6 +14,8 @@ def answer_error_reason(answer):
         return "ไม่สามารถประมวลผลได้"
     if "กรุณาติดต่อผู้ดูแลระบบ" in answer:
         return "กรุณาติดต่อผู้ดูแลระบบ"
+    if "ระบบเกิดข้อผิดพลาด" in answer:
+        return "ระบบเกิดข้อผิดพลาด"
     return ""
 
 
