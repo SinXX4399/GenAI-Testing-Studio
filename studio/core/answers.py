@@ -3,6 +3,8 @@
 import re
 from studio.core.errors import AIResponseError
 
+INPUT_TOO_LONG = "ข้อความหรือข้อมูลที่คุณส่งเข้าไปยาวเกินไป"
+
 def clean_status_text(answer):
     """Remove only the known leading AI progress message."""
     return re.sub(
