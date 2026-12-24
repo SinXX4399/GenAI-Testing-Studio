@@ -5,6 +5,14 @@ from studio.core.errors import AIResponseError
 
 INPUT_TOO_LONG = "ข้อความหรือข้อมูลที่คุณส่งเข้าไปยาวเกินไป"
 
+def answer_error_reason(answer):
+    if INPUT_TOO_LONG in answer:
+        return INPUT_TOO_LONG
+    if re.search(r"(?<![a-z0-9])timeout(?![a-z0-9])", answer, re.I):
+        return "TIMEOUT"
+    return ""
+
+
 def clean_status_text(answer):
     """Remove only the known leading AI progress message."""
     return re.sub(
