@@ -12,6 +12,10 @@ def clean_status_text(answer):
         flags=re.IGNORECASE,
     )
 
+def has_error_ref(answer):
+    return bool(re.search(r"\bref\s*:\s*beffb399(?![a-z0-9_])", answer, re.IGNORECASE))
+
+
 def response_failure(answer):
     text = clean_status_text(answer).strip()
     if not text:
