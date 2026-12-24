@@ -9,7 +9,7 @@ from pathlib import Path
 import requests
 from studio.core.errors import FATAL_API_ERRORS, RetryHTTPError, retry_diagnostics, AIResponseError, retry_kind, safe_error, retry_delay
 from studio.core.api import read_stream, read_openai_stream, openai_messages
-from studio.core.answers import INPUT_TOO_LONG, clean_status_text, response_failure, check_api_error, review_reason, split_answer, format_references
+from studio.core.answers import answer_error_reason, clean_status_text, response_failure, check_api_error, review_reason, split_answer, format_references
 from studio.generation.workbook import imported_testing_row, export
 
 import logging
@@ -124,8 +124,9 @@ class Job:
                             last_answer, last_references = split_answer(clean_status_text(answer))
                         if trace:
                             trace.set(answer=answer,parsed=dict(answer=last_answer,references=last_references),metadata={k:data.get(k) for k in ('model','model_name','service_name','usage','usage_metadata','citations','conversation_id')})
-                        if INPUT_TOO_LONG in answer:
-                            raise AIResponseError(INPUT_TOO_LONG)
+                        error_reason = answer_error_reason(answer)
+                        if error_reason:
+                            raise AIResponseError(error_reason)
                         failure = response_failure(answer)
                         if failure:
                             raise AIResponseError(failure)
