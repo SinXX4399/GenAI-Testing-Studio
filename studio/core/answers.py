@@ -10,6 +10,8 @@ def answer_error_reason(answer):
         return INPUT_TOO_LONG
     if re.search(r"(?<![a-z0-9])timeout(?![a-z0-9])", answer, re.I):
         return "TIMEOUT"
+    if "ไม่สามารถประมวลผลได้" in answer:
+        return "ไม่สามารถประมวลผลได้"
     return ""
 
 
