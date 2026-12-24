@@ -7,7 +7,7 @@ from openpyxl import Workbook
 from openpyxl.styles import PatternFill, Font, Alignment
 from openpyxl.utils import get_column_letter
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from studio.core.answers import response_failure, review_reason
+from studio.core.answers import INPUT_TOO_LONG, response_failure, review_reason
 
 RESULT_ALIASES = {
     "answer": ("answer","ai answer","generated answer","คำตอบ ai"),
@@ -37,6 +37,9 @@ def imported_testing_row(columns, original):
     failure = response_failure(answer) if answer.strip() and (status == "success" or status not in known) else ""
     if not answer.strip():
         resolved = "Pending"
+    elif INPUT_TOO_LONG in answer:
+        resolved = "Error"
+        values["reason"] = INPUT_TOO_LONG
     elif failure:
         resolved = "Fail"
         values["reason"] = values["reason"] or failure
