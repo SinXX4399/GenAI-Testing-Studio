@@ -10,5 +10,10 @@ def score_result(result: dict[str, Any], status: str, weights: dict[str, float],
         score = round(f1 * 100, 2) if status == "Evaluated" and isinstance(f1, (int,float)) else None
     verdict = ""
     if score is not None:
-        verdict = "Review required" if result["review_required"] else "Not pass" if (critical and result["critical_mismatch"]) or score < threshold else "Pass"
+        if score == 0 or (critical and result.get("critical_mismatch", False)):
+            verdict = "Not pass"
+        elif result["review_required"]:
+            verdict = "Review required"
+        else:
+            verdict = "Not pass" if score < threshold else "Pass"
     return score, verdict
