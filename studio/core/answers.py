@@ -16,8 +16,9 @@ def answer_error_reason(answer):
         return "TIMEOUT"
     if "ไม่สามารถประมวลผลได้" in answer:
         return "ไม่สามารถประมวลผลได้"
-    if "กรุณาติดต่อผู้ดูแลระบบ" in answer:
-        return "กรุณาติดต่อผู้ดูแลระบบ"
+    for phrase in ("กรุณาติดต่อผู้ดูแลระบบ", "ให้ติดต่อผู้ดูแลระบบ"):
+        if phrase in answer:
+            return phrase
     if "ระบบเกิดข้อผิดพลาด" in answer:
         return "ระบบเกิดข้อผิดพลาด"
     return ""
