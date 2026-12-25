@@ -14,14 +14,18 @@ def export_evaluation_workbook(build_report, original_eval_frame, resume_eval, q
             merged = original_eval_frame.copy().astype(object)
             valid_positions = [i for i in range(len(merged)) if str(merged.iloc[i][q]).strip()]
             for name in report.columns:
-                if name in ("question","expected_answer","generated_answer","expected_reference","generated_reference","generation_status","number"):
+                if name in ("question","expected_answer","generated_answer","expected_reference","generated_reference","number"):
                     continue
                 idx = find_column(list(merged.columns),(name,))
                 if idx is None:
                     # Resume preserves the original workbook schema exactly.
                     continue
                 for row_idx,pos in enumerate(valid_positions):
-                    if row_idx not in imported_evaluations:
+                    if name == "generation_status":
+                        # Preserve the saved status unless a generation error was detected.
+                        if report.iloc[row_idx][name] == "Error":
+                            merged.iat[pos,idx] = "Error"
+                    elif row_idx not in imported_evaluations:
                         merged.iat[pos,idx] = report.iloc[row_idx][name]
             merged.to_excel(writer,sheet_name="Evaluation",index=False)
         else:

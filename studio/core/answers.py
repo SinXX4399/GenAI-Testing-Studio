@@ -4,12 +4,15 @@ import re
 from studio.core.errors import AIResponseError
 
 INPUT_TOO_LONG_PATTERN = re.compile(
-    r"ข้อความ(?:หรือข้อมูล)?ที่คุณส่ง\s*(?:เข้า(?:มา|ไป)|进去|มา|ไป)?\s*(?:มีความ)?ยาว\s*(?:มาก)?เกินไป"
+    r"(?:ข้อความ(?:\s*หรือ\s*ข้อมูล)?|ข้อมูล)\s*ที่คุณส่ง\s*"
+    r"(?:(?:เข้า(?:มา|ไป|(?:สู่)?ระบบ)|进去|มา|ไป)\s*)?"
+    r"(?:มี(?:ความ|ขนาด)\s*)?ยาว\s*(?:มาก\s*)?เกินไป"
 )
 
 
 def answer_error_reason(answer):
-    length_error = INPUT_TOO_LONG_PATTERN.search(answer)
+    # Keep the specific warning ahead of any generic support instruction.
+    length_error = INPUT_TOO_LONG_PATTERN.search(re.sub(r"[\u200b\ufeff*_]", "", answer))
     if length_error:
         return length_error.group(0)
     if re.search(r"(?<![a-z0-9])timeout(?![a-z0-9])", answer, re.I):

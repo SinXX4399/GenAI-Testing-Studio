@@ -1,7 +1,7 @@
 """Workbook and current generation source selection."""
 import pandas as pd
 import streamlit as st
-from studio.core.answers import response_failure, review_reason
+from studio.evaluation.controller import generation_status_for_evaluation
 from studio.generation.workbook import find_column
 from studio.evaluation.models import EvaluationSource
 from studio.evaluation.resume import compatible_config, resume_completed
@@ -26,7 +26,8 @@ def render_source(pure_f1: bool, include_reference: bool, settings) -> Evaluatio
         ref = st.selectbox("Expected reference column", [None]+list(range(len(columns))), format_func=lambda i: "None" if i is None else columns[i], key="ev_ref")
         for i,row in enumerate(current.snapshot(),1):
             original = current.source_rows[row["source_index"]]
-            records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row.get("references") or "", generation_status="Error" if row["status"] in ("Success", "Review", "Fail") and response_failure(row["answer"]) else row["status"]))
+            status = generation_status_for_evaluation(row["answer"], row["status"])
+            records.append(dict(number=i, question=row["question"], expected_answer=str(original[expected] or ""), generated_answer=row["answer"], expected_reference=str(original[ref] or "") if ref is not None else "", generated_reference=row.get("references") or "", generation_status=status))
     else:
         file = st.file_uploader("Upload evaluated answers workbook", type=["xlsx"], key="ev_file")
         if not file:
@@ -63,6 +64,7 @@ def render_source(pure_f1: bool, include_reference: bool, settings) -> Evaluatio
             st.warning("Select three distinct question and answer columns.")
             return
         no_col = next((c for c in cols if str(c).strip().lower() in ("no","no.","number","ลำดับ","ข้อ","ข้อที่")), None)
+        status_col = find_column(cols, ("generation_status",)) if resume_eval else None
         for source_pos,(_,row) in enumerate(frame.iterrows()):
             i = source_pos+1
             if not str(row[q]).strip():
@@ -70,11 +72,10 @@ def render_source(pure_f1: bool, include_reference: bool, settings) -> Evaluatio
             if no_col is not None and str(row[no_col]).strip():
                 i = str(row[no_col])
             answer = str(row[g])
-            records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status="Error" if response_failure(answer) else "Review" if review_reason(answer) else "Success"))
+            saved_status = str(row.iloc[status_col]).strip() if status_col is not None else ""
+            status = generation_status_for_evaluation(answer, saved_status)
+            records.append(dict(number=i, question=str(row[q]), expected_answer=str(row[e]), generated_answer=answer, expected_reference=str(row[er]) if er is not None else "", generated_reference=str(row[gr]) if gr is not None else "", generation_status=status))
             if resume_eval:
-                status_col = find_column(cols, ("generation_status",))
-                if status_col is not None and str(row.iloc[status_col]).strip():
-                    records[-1]["generation_status"] = str(row.iloc[status_col]).strip()
                 def imported_value(*aliases):
                     idx = find_column(cols,aliases)
                     return row.iloc[idx] if idx is not None else ""

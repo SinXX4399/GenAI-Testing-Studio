@@ -1,7 +1,16 @@
 """Evaluation orchestration and stable cache identities."""
 import hashlib
 import json
-from studio.core.answers import response_failure
+from studio.core.answers import answer_error_reason, response_failure, review_reason
+
+
+def generation_status_for_evaluation(answer, saved_status=""):
+    """Recheck completed answers before trusting an earlier Success."""
+    if saved_status in ("Pending", "Running", "Error"):
+        return saved_status
+    if answer_error_reason(answer) or response_failure(answer):
+        return "Error"
+    return saved_status or ("Review" if review_reason(answer) else "Success")
 
 
 def evaluation_fingerprint(row, evaluator_engine, api_type, endpoint, model, system_prompt, key, include_reference):
@@ -27,7 +36,7 @@ def automatic_tick(worker, source, mode, valid, key, endpoint, is_openai, model,
     work = []
     with worker.lock:
         for i,r in enumerate(fresh,1):
-            if r["status"] not in ("Success","Review") or response_failure(r["answer"]):
+            if generation_status_for_evaluation(r["answer"], r["status"]) not in ("Success", "Review"):
                 continue
             original = current_job.source_rows[r["source_index"]]
             row = dict(number=i,question=r["question"],expected_answer=str(original[expected] or ""),generated_answer=r["answer"],expected_reference=str(original[ref] or "") if ref is not None else "",generated_reference=r.get("references") or "",generation_status=r["status"])
