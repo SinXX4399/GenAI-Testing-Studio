@@ -4,7 +4,7 @@ import re
 from studio.core.errors import AIResponseError
 
 INPUT_TOO_LONG_PATTERN = re.compile(
-    r"ข้อความหรือข้อมูลที่คุณส่งเข้า(?:มา|ไป)\s*(?:มีความ)?ยาว\s*(?:มาก)?เกินไป"
+    r"ข้อความ(?:หรือข้อมูล)?ที่คุณส่ง\s*(?:เข้า(?:มา|ไป)|进去|มา|ไป)?\s*(?:มีความ)?ยาว\s*(?:มาก)?เกินไป"
 )
 
 
