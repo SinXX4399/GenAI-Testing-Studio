@@ -3,11 +3,15 @@
 import re
 from studio.core.errors import AIResponseError
 
-INPUT_TOO_LONG = "ข้อความหรือข้อมูลที่คุณส่งเข้าไปยาวเกินไป"
+INPUT_TOO_LONG_PATTERN = re.compile(
+    r"ข้อความหรือข้อมูลที่คุณส่งเข้า(?:มา|ไป)\s*(?:มีความ)?ยาว\s*(?:มาก)?เกินไป"
+)
+
 
 def answer_error_reason(answer):
-    if INPUT_TOO_LONG in answer:
-        return INPUT_TOO_LONG
+    length_error = INPUT_TOO_LONG_PATTERN.search(answer)
+    if length_error:
+        return length_error.group(0)
     if re.search(r"(?<![a-z0-9])timeout(?![a-z0-9])", answer, re.I):
         return "TIMEOUT"
     if "ไม่สามารถประมวลผลได้" in answer:
